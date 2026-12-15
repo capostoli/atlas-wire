@@ -1,4 +1,4 @@
-import type { Status } from '../types';
+import type { MapMetric, Status } from '../types';
 import { fileTsToClock, formatCount } from '../api';
 import { HEAT_STOPS } from '../map/baseStyle';
 
@@ -8,9 +8,16 @@ interface Props {
   showEvents: boolean;
   onToggleQuakes: () => void;
   onToggleEvents: () => void;
+  metric: MapMetric;
+  onMetric: (m: MapMetric) => void;
+  /** Surge is computed per country, so it is offered on the world map. */
+  metricAvailable: boolean;
 }
 
-export default function Legend({ status, showQuakes, showEvents, onToggleQuakes, onToggleEvents }: Props) {
+export default function Legend({
+  status, showQuakes, showEvents, onToggleQuakes, onToggleEvents, metric, onMetric, metricAvailable,
+}: Props) {
+  const surge = metricAvailable && metric === 'surge';
   const gradient = `linear-gradient(90deg, ${HEAT_STOPS.map(([p, c]) => `${c} ${Math.round(p * 100)}%`).join(', ')})`;
   const backfillPct = status?.backfill.total
     ? Math.round((status.backfill.done / status.backfill.total) * 100)
@@ -20,13 +27,33 @@ export default function Legend({ status, showQuakes, showEvents, onToggleQuakes,
     <div className="legend-cluster">
       <div className="legend-card">
         <div className="legend-head">
-          <span className="legend-title">Story density</span>
+          <span className="legend-title">{surge ? 'Coverage surge' : 'Story density'}</span>
           <span className="legend-count">{status?.ready ? `${formatCount(status.articles)} stories` : 'syncing'}</span>
         </div>
+        {metricAvailable && (
+          <div className="metric-switch" role="radiogroup" aria-label="Shade countries by">
+            {(['volume', 'surge'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                role="radio"
+                aria-checked={metric === m}
+                className={`metric-opt${metric === m ? ' on' : ''}`}
+                onClick={() => onMetric(m)}
+                title={m === 'volume'
+                  ? 'Shade by how many stories mention each country'
+                  : 'Shade by how much each country’s share of coverage rose in the last 2 hours'}
+              >
+                {m === 'volume' ? 'Volume' : 'Surging'}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="legend-gradient" style={{ background: gradient }} aria-hidden="true" />
         <div className="legend-ends" aria-hidden="true">
-          <span>quiet</span>
-          <span>most covered</span>
+          <span>{surge ? 'cooling' : 'quiet'}</span>
+          {surge && <span>usual</span>}
+          <span>{surge ? '2× usual' : 'most covered'}</span>
         </div>
         <div className="legend-toggles">
           <button

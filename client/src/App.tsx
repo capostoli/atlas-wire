@@ -10,7 +10,7 @@ import {
 } from './api';
 import type {
   BBox, ChildRegion, CityPoint, CountriesIndex, CountryIndexItem, FeatureCollection,
-  GlobalResponse, NaturalEvent, RegionResponse, Status, View,
+  GlobalResponse, MapMetric, NaturalEvent, RegionResponse, Status, View,
 } from './types';
 
 import { HEAT_EXPONENT } from './map/baseStyle';
@@ -89,6 +89,10 @@ export default function App() {
   const [showQuakes, setShowQuakes] = useState(false);
   const [showEvents, setShowEvents] = useState(false);
   const [slowStart, setSlowStart] = useState(false);
+  const [metric, setMetric] = useState<MapMetric>(() => (
+    window.localStorage?.getItem('aw:metric') === 'surge' ? 'surge' : 'volume'
+  ));
+  useEffect(() => { try { window.localStorage.setItem('aw:metric', metric); } catch { /* private mode */ } }, [metric]);
 
   const titleMapRef = useRef<Record<string, string>>({});
   titleMapRef.current = titleMap;
@@ -418,6 +422,11 @@ export default function App() {
     if (viewLevel === 'country' && region?.level === 'country') active = region.children;
     const byId = new Map(active.map((c) => [c.id, c]));
     const max = Math.max(1, ...active.map((c) => c.count));
+    // Surge: log2 scale so 0.7× ≈ cold, 1× ≈ a third, 2× ≈ full heat.
+    const surgeHeat = (v: number | null | undefined) => (
+      v == null ? 0 : Math.max(0.02, Math.min(1, (Math.log2(v) + 0.5) / 1.5))
+    );
+    const useSurge = metric === 'surge' && viewLevel === 'global';
     const features = boundaries.features.map((f) => {
       const id = String(f.properties?.id ?? '');
       const c = byId.get(id);
@@ -428,7 +437,8 @@ export default function App() {
           id,
           name: c?.name ?? f.properties?.name ?? id,
           count,
-          heat: count > 0 ? Math.pow(count / max, HEAT_EXPONENT) : 0,
+          heat: count > 0 ? (useSurge ? surgeHeat(c?.surge) : Math.pow(count / max, HEAT_EXPONENT)) : 0,
+          surge: c?.surge ?? null,
           centroid: c?.centroid,
           drill: viewLevel === 'global' ? true : count > 0,
           topUrl: c?.top?.url ?? '',
@@ -438,7 +448,7 @@ export default function App() {
       };
     });
     return { type: 'FeatureCollection', features };
-  }, [boundaries, region, viewLevel, admin1Id]);
+  }, [boundaries, region, viewLevel, admin1Id, metric]);
 
   const points = useMemo<CityPoint[]>(
     () => (region && (region.level === 'country' || region.level === 'admin1') ? region.points : []),
@@ -522,6 +532,9 @@ export default function App() {
         showEvents={showEvents}
         onToggleQuakes={toggleQuakes}
         onToggleEvents={toggleEvents}
+        metric={metric}
+        onMetric={setMetric}
+        metricAvailable={viewLevel === 'global'}
       />
 
       <CountrySearch

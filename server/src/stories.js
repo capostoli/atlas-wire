@@ -24,9 +24,10 @@ export function tokenizeHeadline(text) {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
+    // Unicode-aware: Cyrillic, Greek, Arabic, Devanagari… headlines cluster too.
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .split(/\s+/)
-    .filter((t) => t.length >= 3 && !STOP_WORDS.has(t) && !SLUG_PREFIXES.has(t) && !/^\d+$/.test(t));
+    .filter((t) => [...t].length >= 3 && !STOP_WORDS.has(t) && !SLUG_PREFIXES.has(t) && !/^\d+$/.test(t));
 }
 
 /** Deterministic cluster key; null means "no usable slug" (article stands alone). */
@@ -45,6 +46,8 @@ const SOFT_SLUG_PATTERNS = [
   /\bblack[-_]friday\b/, /\bcyber[-_]monday\b/, /\brestaurant\b/, /\bburger\b/, /\bdiet\b/, /\bfitness\b/,
   /\bfashion\b/, /\bbeauty\b/, /\btravel\b/, /\bvacation\b/, /\bcruise\b/, /\bweather[-_]forecast\b/,
   /\blottery\b/, /\broyal[-_]family\b/, /\bgraphic\b/, /\bhow[-_]to[-_]watch\b/,
+  /\btour(?:[-_]dates)?\b/, /\bwalk[-_]of[-_]fame\b/, /\balbum\b/, /\btrailer\b/, /\bnetflix\b/,
+  /\bgrammys?\b/, /\boscars?\b/, /\bplaylist\b/, /\bpodcast\b/, /\bdeals?\b/, /\bcoupons?\b/,
 ];
 
 const SOFT_PATH = /\/(?:ixp|entertainment|celebrity|lifestyle|food|drink|travel|sports?|recipes|horoscopes?|games?|puzzles?|competitions?|offers?|deals?|shopping|fashion|beauty|weather|tv)(?:\/|$)/i;
@@ -58,4 +61,17 @@ export function isSoftStory(article) {
   } catch {
     return false;
   }
+}
+
+// Wire services for paid press releases; any cluster they carry is promotional.
+const PR_DOMAINS = new Set([
+  'prnewswire.com', 'globenewswire.com', 'businesswire.com', 'einpresswire.com', 'pr-inside.com',
+  'accessnewswire.com', 'newsfilecorp.com', 'prweb.com', 'openpr.com', 'prlog.org', 'issuewire.com',
+  'newswire.com', 'prfree.org', 'pressat.co.uk', 'ots.at', 'presseportal.de', 'marketscreener.com',
+]);
+const PR_PATH = /\/(?:press[-_]?releases?|pressemitteilung(?:en)?|communiques?[-_]de[-_]presse|news[-_]releases?)(?:\/|$)/i;
+
+export function isPressRelease(article) {
+  if (PR_DOMAINS.has(article.domain)) return true;
+  try { return PR_PATH.test(new URL(article.url).pathname); } catch { return false; }
 }

@@ -42,3 +42,39 @@ test('isSoftStory damps listicles, lifestyle and deals content', () => {
   assert.equal(isSoftStory({ url: 'https://example.com/food/best-christmas-towns-in-america/' }), true);
   assert.equal(isSoftStory({ url: 'https://example.com/news/parliament-passes-budget/' }), false);
 });
+
+test('cleanTitle strips outlet names and section labels but keeps real headline dashes', async () => {
+  const { cleanTitle } = await import('../src/titles.js');
+  assert.equal(
+    cleanTitle('Rescuers race to reach miners | NPR & Houston Public Media', 'https://www.houstonpublicmedia.org/a'),
+    'Rescuers race to reach miners',
+  );
+  assert.equal(cleanTitle('Big storm hits the coast - BBC News', 'https://www.bbc.co.uk/news/1'), 'Big storm hits the coast');
+  assert.equal(
+    cleanTitle('Landtag berät über AfD-Antrag – Sender warnen', 'https://www.wa.de/a'),
+    'Landtag berät über AfD-Antrag – Sender warnen',
+  );
+  assert.equal(cleanTitle('Trump - analysis', 'https://x.com/a'), 'Trump - analysis', 'never leaves a stub');
+});
+
+test('slugTitle drops hash, base32 and date junk from CMS slugs', () => {
+  assert.equal(
+    slugTitle('https://www.bunte.de/stars/abba-star-benny-andersson-klagt-gegen-das-koenigshaus-6f188482-2743-4047-8375-194bd6e2f0a1.html'),
+    'Abba star benny andersson klagt gegen das koenigshaus',
+  );
+  assert.equal(
+    slugTitle('https://www.lanueva.com/nota/2026-12-15-14-0-0-solo-el-42-de-los-argentinos-se-declara-feliz'),
+    'Solo el 42 de los argentinos se declara feliz',
+  );
+});
+
+test('tokenizeHeadline keeps non-Latin scripts so they can cluster', () => {
+  assert.deepEqual(tokenizeHeadline('Путин высказался о Крымском мосте'), ['путин', 'высказался', 'крымском', 'мосте']);
+});
+
+test('isPressRelease flags newswire domains and press-release paths', async () => {
+  const { isPressRelease } = await import('../src/stories.js');
+  assert.equal(isPressRelease({ domain: 'prnewswire.com', url: 'https://www.prnewswire.com/news-releases/x.html' }), true);
+  assert.equal(isPressRelease({ domain: 'acme.com', url: 'https://acme.com/press-releases/acme-wins' }), true);
+  assert.equal(isPressRelease({ domain: 'reuters.com', url: 'https://www.reuters.com/world/storm-hits' }), false);
+});

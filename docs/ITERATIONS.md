@@ -22,7 +22,7 @@ Known problems found while auditing v0.1:
 8. English-only feed misses local-language reporting in most countries.
 9. No search, no deep links, no error/offline states, no automated checks.
 
-## v0.2 — country-first live map (this iteration)
+## v0.2 — country-first live map
 
 **Product / UI**
 
@@ -82,11 +82,51 @@ Measured on the same machine / local server, v0.1 baseline vs v0.2:
 - README rewritten (product, ranking formula, API, config, layout, attribution);
   this iteration log added.
 
+## v0.3 — truthful coverage (this iteration)
+
+Audit of the v0.2 build on live data (69k stories) found its headline metric was
+wrong: "outlets" counted domains, so syndication chains decided the news.
+
+| Problem found in v0.2 | Example from the live window | Fix |
+| --- | --- | --- |
+| Syndication inflation | Newsquest wire copy = "119 outlets"; 5 of the world top 10 were Newsquest/NPR reprints | Learned networks (union-find over story-key overlap), coverage = newsrooms |
+| Wrong-country tops | France's #1 was a B.C. cancer-screening story (a stray "Paris" geocode); UK's #1 a US radio piece | Outlet home inference, home-press factor, "anchored elsewhere" + foreign-only damping |
+| Press releases on top | Japan/Australia led by Big News Network / PR Newswire copy | PR-domain + path detection; content-farm networks get no home |
+| Non-Latin stories never clustered | Every Russian/Greek headline was a cluster of one | Unicode tokenizer |
+| Same event, different slugs | Prisoner-swap stories split across clusters | Headline-similarity merge on top candidates |
+| Ugly headlines | `… \| NPR & Houston Public Media`, `…koenigshaus 6f188482 2743…`, `2026 12 15 14 0 0 solo el…` | Brand-matched suffix stripping, slug junk cleanup |
+| Province inflation | Nouvelle-Aquitaine 3.81k stories (national centroid) | Exclude country-level mentions from ADM1 assignment → 114 |
+
+**Before → after, same live window**
+
+| Region | v0.2 top story | v0.3 top story |
+| --- | --- | --- |
+| World #1 | Inquiry leaked memo … (113 "outlets", all Newsquest) | Immigration officer charged in Alex Pretti shooting (22 newsrooms / 38 sites) |
+| France | Mobile cancer screening … across B.C. (Aldergrove Star) | Face aux cyberattaques, le Parlement entérine la loi cybersécurité (3 French newsrooms) |
+| United Kingdom | Cannabis private prescription … (75 Newsquest sites) | Unite health workers plan industrial action (UK press) |
+| Russia | Trump–Putin memo (Newsquest) | Russia, Ukraine begin largest prisoner swap of war |
+| Sweden | `…koenigshaus 6f188482 2743 4047…` | ABBA-Star Benny Andersson klagt gegen das schwedische Königshaus |
+
+**New product surface**
+
+- Coverage sparkline (12 × 30 min) and surge chip in every country header.
+- World map **Volume / Surging** switch (persisted), surge in tooltips, **Surging now** rail.
+- Lead card: independent newsrooms vs syndicated sites, "based here" count,
+  **Also reported by** links (one per newsroom, language labelled).
+- `j` / `k` story navigation.
+
+**Performance**: network + home model rebuilds in ~150 ms at most once a minute
+(cached by feed generation); headline merge is O(K²) on K ≤ 60 candidates; world
+endpoint stays ~1 s cold / cached warm; `/api/status` now reports outlet-model stats.
+
+**Process**: 20 → 35 tests; ranking decisions validated against an offline
+78k-article GDELT sample before shipping thresholds (looser network thresholds
+were rejected because they chain AP subscribers into a 246-domain component).
+
 ## Next candidate iterations
 
-1. **Semantic story clustering** across differently-worded headlines (MinHash/LSH or
-   embeddings) and dedupe of same-domain article variants; cap network-cluster
-   inflation (e.g. one owner with 60 regional titles).
+1. **Cross-language story linking** (translated titles or embeddings) so a
+   Russian-language and an English write-up of one event merge.
 2. **More local sources** per country (RSS/ReliefWeb), language filter, and
    source-country weighting from domain/language.
 3. **Time scrubber** over the rolling window + per-country trend sparkline.

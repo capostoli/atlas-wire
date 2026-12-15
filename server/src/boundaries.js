@@ -198,6 +198,9 @@ export async function assignAdmin1(iso3) {
     const perRegion = new Map();
     for (const l of a.locs) {
       if (!fipsCodes.includes(l.cc)) continue;
+      // Country-level mentions ("French", "France") geocode to the national centroid;
+      // they say nothing about which province the story is in.
+      if (l.t === 1) continue;
       const id = locateRegion(prepared, iso3, l.lon, l.lat);
       if (!id) continue;
       perRegion.set(id, (perRegion.get(id) || 0) + l.n);

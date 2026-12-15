@@ -1,6 +1,7 @@
 import { config } from './config.js';
 import { bus, log } from './util.js';
-import { computeStoryKey, isSoftStory } from './stories.js';
+import { computeStoryKey, isPressRelease, isSoftStory } from './stories.js';
+import { slugTitle } from './titles.js';
 
 export const store = {
   /** canonical url -> article record */
@@ -45,8 +46,10 @@ function removeArticle(url, article) {
 export function ingest(articles, fileTs, kind = 'eng') {
   let added = 0, updated = 0;
   for (const a of articles) {
-    a.storyKey = computeStoryKey(a.url);
+    a.hasSlug = !!slugTitle(a.url);
+    a.storyKey = a.hasSlug ? computeStoryKey(a.url) : null;
     a.soft = isSoftStory(a);
+    a.pr = isPressRelease(a);
     const prev = store.articles.get(a.url);
     if (!prev) {
       store.articles.set(a.url, a);

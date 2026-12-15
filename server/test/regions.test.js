@@ -83,3 +83,57 @@ test('rankStories filters passing mentions and sorts by score', () => {
   const out = rankStories([entry(focused, 4, 0.8), entry(passing, 4, 0.05)], 5, { now: NOW, ensure: false });
   assert.deepEqual(out.map((o) => o.domain), ['local.example']);
 });
+
+const emptyOutlets = { networkOf: new Map(), networks: new Map(), homes: new Map() };
+
+test('rankStories counts independent newsrooms, not syndicated domains', () => {
+  const outlets = {
+    networkOf: new Map([['chain-a.co.uk', 'chain-a.co.uk'], ['chain-b.co.uk', 'chain-a.co.uk'], ['chain-c.co.uk', 'chain-a.co.uk']]),
+    networks: new Map(), homes: new Map(),
+  };
+  const mk = (d, key) => article({ url: `https://${d}/news/${key.replace(/ /g, '-')}/`, domain: d, storyKey: key });
+  const entries = [
+    ...['chain-a.co.uk', 'chain-b.co.uk', 'chain-c.co.uk'].map((d) => entry(mk(d, 'wire copy story'), 3)),
+    entry(mk('indie-one.com', 'big local story'), 3),
+    entry(mk('indie-two.com', 'big local story'), 3),
+  ];
+  const out = rankStories(entries, 5, { now: NOW, ensure: false, outlets, merge: false });
+  const wire = out.find((o) => o.url.includes('wire-copy'));
+  const local = out.find((o) => o.url.includes('big-local'));
+  assert.equal(wire.sources, 1, 'three chain titles = one newsroom');
+  assert.equal(wire.outlets, 3);
+  assert.equal(local.sources, 2);
+  assert.equal(out[0], local, 'two independent newsrooms beat one syndicated chain');
+});
+
+test('home-press weighting prefers domestic coverage and damps stories anchored elsewhere', () => {
+  const outlets = {
+    ...emptyOutlets,
+    homes: new Map([['lemonde.fr', 'FR'], ['franceinfo.fr', 'FR'], ['bcpaper.ca', 'CA'], ['bcother.ca', 'CA']]),
+  };
+  const fr = (d) => article({ url: `https://${d}/politique/loi-cybersecurite-adoptee/`, domain: d, storyKey: 'loi cybersecurite adoptee', ccs: new Set(['FR']) });
+  const ca = (d) => article({ url: `https://${d}/news/cancer-screening-rural-bc/`, domain: d, storyKey: 'cancer screening rural', ccs: new Set(['CA', 'FR']) });
+  const entries = [entry(fr('lemonde.fr'), 2), entry(fr('franceinfo.fr'), 2), entry(ca('bcpaper.ca'), 2), entry(ca('bcother.ca'), 2)];
+  const out = rankStories(entries, 5, { now: NOW, ensure: false, outlets, homeCodes: new Set(['FR']), merge: false });
+  assert.equal(out[0].domain.endsWith('.fr'), true);
+  assert.equal(out[0].domestic, 2);
+  assert.ok(out[1].score < out[0].score * 0.6, 'Canadian story about Canada is heavily damped in France');
+});
+
+test('mergeSimilarClusters joins differently-slugged write-ups of one event', () => {
+  const a1 = article({ url: 'https://one.example/world/russia-ukraine-begin-largest-prisoner-exchange-war/', domain: 'one.example', storyKey: 'russia ukraine begin largest' });
+  const a2 = article({ url: 'https://two.example/news/russia-ukraine-largest-prisoner-exchange-war-begins/', domain: 'two.example', storyKey: 'russia ukraine largest prisoner' });
+  const b = article({ url: 'https://three.example/news/parliament-passes-annual-budget-bill/', domain: 'three.example', storyKey: 'parliament passes annual budget' });
+  const out = rankStories([entry(a1, 3), entry(a2, 3), entry(b, 3)], 5, { now: NOW, ensure: false, outlets: emptyOutlets });
+  assert.equal(out.length, 2);
+  assert.equal(out[0].sources, 2);
+});
+
+test('detail mode lists one "also reported by" link per other newsroom', () => {
+  const mk = (d) => article({ url: `https://${d}/news/storm-hits-coast-tonight/`, domain: d, storyKey: 'storm hits coast' });
+  const out = rankStories(['a.com', 'b.com', 'c.com'].map((d) => entry(mk(d), 3)), 1, {
+    now: NOW, ensure: false, outlets: emptyOutlets, detail: true,
+  });
+  assert.equal(out[0].related.length, 2);
+  assert.ok(out[0].related.every((r) => r.domain !== out[0].domain));
+});

@@ -12,8 +12,14 @@ export interface Article {
   date: number;
   ageHours: number;
   lang: string;
-  /** Distinct outlets covering this story cluster in the region. */
+  /** Independent newsrooms covering this story (syndication networks collapsed). */
   sources: number;
+  /** Distinct domains, including syndicated reprints. */
+  outlets?: number;
+  /** Newsrooms based in the region itself. */
+  domestic?: number;
+  /** "Also reported by" — one link per other newsroom (lead stories only). */
+  related?: RelatedLink[];
   /** Location mentions in the region across the cluster. */
   mentions: number;
   totalLocations: number;
@@ -22,7 +28,24 @@ export interface Article {
   themes: string[];
 }
 
-export interface ChildRegion {
+export interface RelatedLink {
+  url: string;
+  domain: string;
+  title: string | null;
+  lang: string;
+  date: number;
+}
+
+/** Coverage over the rolling window in equal buckets, oldest first. */
+export interface TrendFields {
+  trend?: number[] | null;
+  /** Recent share of coverage vs its usual share (1 = normal). */
+  surge?: number | null;
+  trendStep?: number;
+  trendEnd?: number;
+}
+
+export interface ChildRegion extends TrendFields {
   id: string;
   name: string;
   count: number;
@@ -50,13 +73,13 @@ interface RegionBase {
   updatedAt?: number;
 }
 
-export interface GlobalResponse extends RegionBase {
+export interface GlobalResponse extends RegionBase, TrendFields {
   level: 'global';
   regions: ChildRegion[];
   countriesCovered?: number;
 }
 
-export interface CountryResponse extends RegionBase {
+export interface CountryResponse extends RegionBase, TrendFields {
   level: 'country';
   id: string;
   iso2: string | null;
@@ -99,6 +122,8 @@ export interface CountriesIndex {
   total: number;
   windowHours: number;
 }
+
+export type MapMetric = 'volume' | 'surge';
 
 export interface Status {
   ready: boolean;

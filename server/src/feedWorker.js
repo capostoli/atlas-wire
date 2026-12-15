@@ -12,7 +12,7 @@ parentPort.on('message', async ({ id, url }) => {
   try {
     const res = await fetch(url, {
       signal: ctrl.signal,
-      headers: { 'User-Agent': 'AtlasWire/0.2 (+https://github.com/capostoli/atlas-wire)' },
+      headers: { 'User-Agent': 'AtlasWire/0.3 (+https://github.com/capostoli/atlas-wire)' },
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const buf = new Uint8Array(await res.arrayBuffer());

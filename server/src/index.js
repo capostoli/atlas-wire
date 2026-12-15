@@ -12,6 +12,7 @@ import { getAdmin1Boundary } from './boundaries.js';
 import { getWorld, getCountry, getAdmin1, getArticleDetail, getCountriesIndex } from './regions.js';
 import { startFeed } from './feed.js';
 import { startExtras, extras } from './extras.js';
+import { getOutletModel } from './outlets.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -30,6 +31,11 @@ app.use(compression({
   filter: (req, res) => req.path !== '/api/stream' && compression.filter(req, res),
 }));
 
+function outletStats() {
+  const m = getOutletModel();
+  return { networks: m.networks.size, syndicatedDomains: m.networkOf.size, homes: m.homes.size, buildMs: m.ms };
+}
+
 function statusPayload() {
   return {
     ready: store.articles.size > 0,
@@ -42,6 +48,7 @@ function statusPayload() {
     windowHours: config.windowHours,
     backfill: store.backfill,
     generation: store.generation,
+    outlets: outletStats(),
     sources: { gdelt: store.filesLoaded > 0, usgs: !!extras.quakes, eonet: !!extras.events },
     serverTime: Date.now(),
   };
@@ -60,7 +67,7 @@ const wrap = (fn) => async (req, res, next) => {
 const iso3Param = (raw) => String(raw || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 3);
 
 app.get('/api/health', (req, res) => res.json({
-  ok: true, ready: store.articles.size > 0, uptime: Math.round(process.uptime()), version: '0.2.0',
+  ok: true, ready: store.articles.size > 0, uptime: Math.round(process.uptime()), version: '0.3.0',
 }));
 
 app.get('/api/status', (req, res) => res.json(statusPayload()));

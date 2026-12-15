@@ -29,6 +29,27 @@ translingual GDELT GKG files (the map is live in ~2 seconds), then backfills the
 rolling 6-hour window in the background (~45 seconds, ~70k stories from ~235
 countries at the time of writing).
 
+## What changed in v0.3 — truthful coverage
+
+v0.2 counted *domains*. One Newsquest wire story reprinted on 119 local UK
+sites looked like the biggest story on Earth, and Big News Network press
+releases topped Japan and Australia. v0.3 measures **independent newsrooms**
+and **home press**:
+
+| Area | v0.2 | v0.3 |
+| --- | --- | --- |
+| **Coverage metric** | Distinct domains (Newsquest = 119 "outlets") | **Independent newsrooms**: syndication networks learned from the live data and collapsed (98 networks / 1,071 domains detected in ~150 ms) |
+| **Country relevance** | Any outlet mentioning a place | **Home-press weighting**: outlet home country from ccTLD or its own coverage; foreign-only stories damped by the country's domestic press share; stories "anchored elsewhere" (a B.C. paper mentioning "Paris") damped |
+| **Clustering** | URL-slug fingerprint only, Latin script only | + **headline-similarity merge** of top candidates; Unicode tokenizer, so Russian/Greek/Arabic stories cluster |
+| **Quality filters** | Soft-news slugs (all members) | Majority-vote soft news, **press-release detection**, untitled-story damping, more entertainment patterns |
+| **Headlines** | `… \| NPR & Houston Public Media`, hash/date junk in slugs | Outlet-suffix stripping by brand match; slug hash/UUID/base32/date cleanup |
+| **Trends** | None | 30-min **coverage sparkline** per country + **surge** (recent share of world coverage vs usual — robust to feed lag) |
+| **Map** | Volume choropleth | **Volume / Surging** switch; tooltips show surge; world dossier gets a **Surging now** rail |
+| **Lead story** | One link | **Also reported by**: one link per other newsroom (original language shown) · newsroom vs syndicated-site counts · "based here" |
+| **Provinces** | National-centroid mentions inflated one province (Nouvelle-Aquitaine 3.8k) | Country-level mentions excluded from ADM1 assignment |
+| **Keyboard** | `/`, `⌘K`, `Esc` | + `j` / `k` to step through ranked stories |
+| **Tests** | 20 | **35** (networks, homes, surge, home-press, merge, titles, press releases) |
+
 ## What changed in v0.2 (the 100× iteration)
 
 | Area | v0.1 baseline | v0.2 |
@@ -74,7 +95,7 @@ Atlas Wire fingerprints each URL slug (first four meaningful words) into a story
 cluster and scores the **story**, not the loudest URL:
 
 ```
-score = (1 + ln(1 + coverage))            distinct outlets covering it here
+score = (1 + ln(1 + coverage))            independent newsrooms covering it here
       × exp(−ageHours / 8)                recency (newest record in cluster)
       × (1 + 0.10 ln(1 + mentions))       location mentions here (mild)
       × (1 + 0.08 ln(1 + spread))         countries touched
@@ -82,11 +103,33 @@ score = (1 + ln(1 + coverage))            distinct outlets covering it here
       × softFactor (0.6)                  listicles / lifestyle / deals heuristic
       × farmFactor                        location-farm damping
       × specificFactor (0.45)             no state/city evidence — only a country adjective
+      × localFactor                       home-press weighting (country/province views)
+      × foreignOnly                       1 − 0.55 × domestic-press share, if no home newsroom ran it
+      × prFactor (0.5) × titleFactor (0.55)  press releases / stories with no readable headline
 ```
 
+**Newsrooms, not domains.** `outlets.js` learns syndication networks from the
+window itself: two domains whose story fingerprints overlap on ≥ 3 stories, and
+on ≥ 30 % of the smaller and ≥ 12 % of the larger domain's output, are joined
+(union-find). The second ratio stops AP-subscriber chaining into one giant
+component. Coverage counts networks; diversity caps two stories per network.
+
+**Home press.** An outlet's home is its ccTLD (vanity TLDs like `.io`/`.co`
+ignored) or the country that dominates its own coverage; content-farm networks
+whose members disagree get no home. After slug clustering, the top candidates
+are merged when their headlines share ≥ 50 % of tokens.
+
 Location types are weighted (state/city 1.0, landmark/water 0.6, country 0.35) to
-damp GDELT false positives such as “French” → France. Top lists allow at most two
-stories per outlet. Lead cards report **outlets · mentions here · countries spanned**.
+damp GDELT false positives such as “French” → France. Lead cards report
+**newsrooms (sites incl. syndicated copies) · based here · mentions · countries spanned**
+and list one "also reported by" link per other newsroom.
+
+### Trends and surge
+
+Articles are bucketed into 12 × 30-minute intervals. Because the translingual
+feed lags by up to an hour, **surge** compares a country's *share* of world
+coverage in the last 2 h with its share over the whole window (with an additive
+prior so tiny countries don't dominate): 1.0 = usual, 2.0 = twice its usual share.
 
 ### Data sources (all free, no API keys)
 
@@ -144,7 +187,7 @@ sentence-case URL-slug fallback keeps the headline readable.
 
 ```bash
 npm run typecheck   # client TypeScript
-npm test            # 20 server unit tests (node:test, no network)
+npm test            # 35 server unit tests (node:test, no network)
 npm run build       # production client bundle
 npm run check       # all three (what CI runs)
 ```
@@ -156,8 +199,10 @@ server/src/
   feedWorker.js     worker thread: download + unzip + parse
   gdelt/gkg.js      GKG 2.0 parser (location dedupe, mention counts, themes, lang)
   store.js          incremental rolling window + country indexes
-  stories.js        story fingerprints + soft-news heuristic
-  regions.js        story-cluster ranking, world/country/ADM1 responses, cache
+  stories.js        story fingerprints, soft-news + press-release heuristics
+  outlets.js        syndication-network detection + outlet home countries
+  trends.js         30-min coverage buckets + surge ratio
+  regions.js        newsroom-based ranking, headline merge, world/country/ADM1 responses
   boundaries.js     geoBoundaries cache, spatial grid, ADM1 assignment, city points
   titles.js         og:title resolver, slug humanizer, disk cache, SSE push
   geo/countries.js  Natural Earth loading, short names, FIPS→ISO3
@@ -168,15 +213,15 @@ client/src/
   App.tsx           routing/history, SWR data loading, SSE, batched titles
   map/MapView.tsx   MapLibre map: choropleth, markers, tooltips, hazards
   map/baseStyle.ts  OpenFreeMap style tuning + heat ramp
-  components/       Topbar, Dossier, Legend, CountrySearch
+  components/       Topbar, Dossier, Legend, CountrySearch, Sparkline
 .github/workflows/  CI (typecheck + test + build)
 ```
 
 ## Iteration log
 
-See [docs/ITERATIONS.md](docs/ITERATIONS.md). Next up: cross-outlet clustering by
-title similarity (not just slugs), more local feeds, time scrubber, and a hosted
-demo deployment.
+See [docs/ITERATIONS.md](docs/ITERATIONS.md). Next up: cross-language story
+linking (translated titles), more local feeds for thin countries (Japan, Korea),
+a time scrubber, and a hosted demo deployment.
 
 ## Attribution & terms
 

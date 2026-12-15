@@ -1,7 +1,7 @@
 {
   "name": "worldnews",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Atlas Wire — top news for every country, live on a world map, from global to state/province level",
   "workspaces": [
     "server",

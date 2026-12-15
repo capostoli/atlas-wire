@@ -1,6 +1,22 @@
 import { useEffect, useMemo, useRef } from 'react';
-import type { Article, RegionResponse, View } from '../types';
+import type { Article, ChildRegion, RegionResponse, View } from '../types';
 import { exactCount, formatAge, formatCount, headline, langLabel, toneLabel } from '../api';
+import Sparkline, { surgeLabel } from './Sparkline';
+
+const SURGE_MIN_STORIES = 80;
+const SURGE_MIN_RATIO = 1.12;
+
+/** Countries whose share of world coverage jumped in the last two hours. */
+function surgingCountries(regions: ChildRegion[], limit = 6): ChildRegion[] {
+  return regions
+    .filter((r) => r.count >= SURGE_MIN_STORIES && (r.surge ?? 0) >= SURGE_MIN_RATIO)
+    .sort((a, b) => (b.surge ?? 0) - (a.surge ?? 0))
+    .slice(0, limit);
+}
+
+function hostLabel(domain: string) {
+  return domain.replace(/^(?:www|m|amp)\./, '');
+}
 
 interface Props {
   view: View;
@@ -21,7 +37,9 @@ function plural(n: number, one: string, many = `${one}s`) {
   return n === 1 ? one : many;
 }
 
-function LeadCard({ a, rank, titleMap }: { a: Article; rank: number; titleMap: Record<string, string> }) {
+function LeadCard({ a, rank, titleMap, local }: {
+  a: Article; rank: number; titleMap: Record<string, string>; local: boolean;
+}) {
   const tone = toneLabel(a.tone);
   const display = headline(a, titleMap);
   const language = langLabel(a.lang);
@@ -61,7 +79,15 @@ function LeadCard({ a, rank, titleMap }: { a: Article; rank: number; titleMap: R
       </div>
 
       <p className="lead-why">
-        Covered by <strong>{a.sources}</strong> {plural(a.sources, 'outlet')}
+        <strong>{a.sources}</strong> independent {plural(a.sources, 'newsroom')}
+        {a.outlets != null && a.outlets > a.sources && (
+          <span className="why-sub" title="Syndicated copies of the same newsroom's story are counted once">
+            {' '}({exactCount(a.outlets)} sites incl. syndicated copies)
+          </span>
+        )}
+        {a.domestic != null && a.domestic > 0 && local && (
+          <><span className="meta-sep" aria-hidden>·</span><strong>{a.domestic}</strong> based here</>
+        )}
         <span className="meta-sep" aria-hidden>·</span>
         <strong>{exactCount(a.mentions)}</strong> {plural(a.mentions, 'mention')} here
         <span className="meta-sep" aria-hidden>·</span>
@@ -72,6 +98,27 @@ function LeadCard({ a, rank, titleMap }: { a: Article; rank: number; titleMap: R
         Read story
         <svg viewBox="0 0 16 16" aria-hidden><path d="M4 12 12 4M5.5 4H12v6.5" /></svg>
       </a>
+
+      {a.related && a.related.length > 0 && (
+        <div className="related">
+          <div className="related-head">Also reported by</div>
+          <ul className="related-list">
+            {a.related.map((r) => {
+              const lang = langLabel(r.lang);
+              const text = (titleMap[r.url] || r.title || '').trim();
+              return (
+                <li key={r.url}>
+                  <a href={r.url} target="_blank" rel="noopener noreferrer" title={text || r.domain}>
+                    <span className="related-domain">{hostLabel(r.domain)}</span>
+                    {text && text !== display && <span className="related-title">{text}</span>}
+                    {lang && <span className="lang-tag small">{lang}</span>}
+                  </a>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
     </article>
   );
 }
@@ -113,6 +160,30 @@ export default function Dossier({
   } else if (view.level === 'admin1') {
     levelLabel = region?.level === 'admin1' ? region.countryName : view.countryName || view.country || 'Region';
   }
+
+  /* j / k (or ↓ / ↑ with Alt) step through the ranked stories. */
+  const count = articles.length;
+  useEffect(() => {
+    if (!count) return;
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+      if (e.metaKey || e.ctrlKey) return;
+      let delta = 0;
+      if (e.key === 'j' || (e.altKey && e.key === 'ArrowDown')) delta = 1;
+      else if (e.key === 'k' || (e.altKey && e.key === 'ArrowUp')) delta = -1;
+      if (!delta) return;
+      e.preventDefault();
+      onSelect(Math.max(0, Math.min(count - 1, safeSelected + delta)));
+      panelRef.current?.scrollTo({ top: 0 });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [count, safeSelected, onSelect]);
+
+  const trend = region && region.level !== 'admin1' ? region.trend : null;
+  const surge = region?.level === 'country' ? surgeLabel(region.surge) : null;
+  const surging = region?.level === 'global' ? surgingCountries(region.regions) : [];
 
   const chooseStory = (i: number) => {
     onSelect(i);
@@ -156,6 +227,18 @@ export default function Dossier({
             'Listening to the wire…'
           )}
         </div>
+        {trend && trend.length > 1 && (
+          <div className="dossier-trend">
+            <Sparkline
+              values={trend}
+              label={`Coverage over the last ${windowLabel} hours, in ${trend.length} intervals`}
+            />
+            <div className="trend-text">
+              <span className="trend-caption">coverage · {windowLabel}h</span>
+              {surge && <span className={`surge-chip ${surge.cls}`} title="Share of world coverage in the last 2 hours vs. its usual share">{surge.text}</span>}
+            </div>
+          </div>
+        )}
         {levelNote && <div className="dossier-note">{levelNote}</div>}
         {region?.level === 'country' && !region.admin1Available && (
           <div className="dossier-note">
@@ -225,12 +308,36 @@ export default function Dossier({
             </section>
           )}
 
-          {lead && <LeadCard a={lead} rank={safeSelected} titleMap={titleMap} />}
+          {surging.length > 0 && (
+            <section className="region-rail surging-rail" aria-label="Countries surging in coverage">
+              <div className="rail-head">
+                <span className="rail-title">Surging now</span>
+                <span className="rail-count">share of coverage, last 2h</span>
+              </div>
+              <div className="rail-chips">
+                {surging.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className="rail-chip surge"
+                    onClick={() => onDrill(c.id)}
+                    title={c.top ? `${c.name}: ${headline(c.top, titleMap)}` : c.name}
+                  >
+                    <span className="rail-name">{c.name}</span>
+                    <span className="rail-num mono">↑{(c.surge ?? 1).toFixed(1)}×</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {lead && <LeadCard a={lead} rank={safeSelected} titleMap={titleMap} local={view.level !== 'global'} />}
 
           {others.length > 0 && (
             <section className="runners" aria-label="More top stories">
               <div className="runners-head">
-                <span className="runners-title">Ranked by coverage here</span>
+                <span className="runners-title">Ranked by independent coverage</span>
+                <span className="runners-keys" aria-hidden><kbd className="kbd">j</kbd><kbd className="kbd">k</kbd></span>
                 <span className="runners-count mono">{articles.length}</span>
               </div>
               <ol className="runners-list">
@@ -250,7 +357,7 @@ export default function Dossier({
                           <span className="meta-sep" aria-hidden>·</span>
                           {formatAge(a.ageHours)}
                           <span className="meta-sep" aria-hidden>·</span>
-                          {a.sources} {plural(a.sources, 'outlet')}
+                          {a.sources} {plural(a.sources, 'newsroom')}
                         </span>
                       </span>
                       <span className="runner-bar" aria-hidden>

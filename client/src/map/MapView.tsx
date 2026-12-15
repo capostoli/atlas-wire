@@ -228,8 +228,13 @@ function MapView({
           const count = Number(p.count) || 0;
           const canDrill = Boolean(p.drill);
           const title = p.topUrl ? (titleMap.current[String(p.topUrl)] || p.topTitle || '') : '';
+          const surgeV = p.surge == null || p.surge === 'null' ? null : Number(p.surge);
+          const surgeText = surgeV != null && Number.isFinite(surgeV)
+            ? (surgeV >= 1.15 ? ` · <span class="tt-up">↑${surgeV.toFixed(1)}× usual</span>`
+              : surgeV <= 0.8 ? ` · <span class="tt-down">↓${surgeV.toFixed(1)}×</span>` : '')
+            : '';
           const meta = count > 0
-            ? `${formatCount(count)} ${count === 1 ? 'story' : 'stories'} here`
+            ? `${formatCount(count)} ${count === 1 ? 'story' : 'stories'} here${surgeText}`
             : 'No stories in this window';
           showTooltip(
             `<div class="tt-kicker">${esc(String(p.name || id))}</div>` +

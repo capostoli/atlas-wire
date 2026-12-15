@@ -139,6 +139,12 @@ export function slugTitle(url) {
       decoded = decoded.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
       // Drop CMS id tails such as "… zr 94640990" or "… 12345678".
       decoded = decoded.replace(/\s+(?:zr|art|rrt|ntrc|id)\s+\d{4,}$/i, '').replace(/\s+\d{6,}$/, '');
+      // Drop hash / UUID fragments: "… koenigshaus 6f188482 2743 4047 8375 194bd6e2f0a1"
+      decoded = decoded.replace(/(?:\s+(?=[0-9a-f]*\d)[0-9a-f]{4,})+$/i, '');
+      decoded = decoded.split(' ').filter((w) => !(/^[0-9a-f]{10,}$/i.test(w) && /\d/.test(w))).join(' ');
+      // CMS junk: leading date/time runs ("2026 12 15 14 0 0 …"), ",1130153" tails, base32 ids.
+      decoded = decoded.replace(/\s+id\d{5,}$/i, '').replace(/^(?:\d{1,4}\s+){3,}/, '').replace(/,\d{4,}$/, '');
+      decoded = decoded.split(' ').filter((w) => !(w.length >= 12 && /\d/.test(w) && /^[A-Z0-9]+$/.test(w))).join(' ').trim();
       if (!decoded) continue;
       const words = decoded.split(' ').filter(Boolean);
       const nonLatin = /[^\u0000-\u024f]/.test(decoded);
@@ -150,9 +156,54 @@ export function slugTitle(url) {
   return null;
 }
 
+const SEPARATORS = /\s+(?:\||-|–|—|::|·|»)\s+/;
+const GENERIC_SUFFIX = /^(?:news|latest news|breaking news|home|world|politics|business|opinion|sport|sports|video|live|updates?)$/i;
+
+function brandKey(s) {
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * Strip trailing site-name segments from og:title / <title> values:
+ *   "Rescuers race to reach miners | NPR & Houston Public Media" → "Rescuers race to reach miners"
+ *   "El PSOE intenta cargar la sentencia… | Hoy" → "El PSOE intenta cargar la sentencia…"
+ * A segment is dropped only when it names the outlet (matches the domain), is a
+ * generic section label, or follows a "|" — never when it would leave a stub.
+ */
+export function cleanTitle(title, url) {
+  if (!title) return title;
+  let out = String(title).replace(/\s+/g, ' ').trim();
+  let host = '';
+  try { host = new URL(url).hostname.replace(/^www\./, ''); } catch { /* ignore */ }
+  const labels = host.split('.').slice(0, -1).filter((l) => !/^(?:co|com|org|net|ac|gov|gob|edu)$/.test(l));
+  const hostKey = brandKey(labels[labels.length - 1] || host);
+  for (let guard = 0; guard < 3; guard++) {
+    const m = /^(.*\S)\s+(\||-|–|—|::|·|»)\s+([^|–—»]{1,60})$/.exec(out);
+    if (!m) break;
+    const [, head, sep, tail] = m;
+    if (head.length < 18) break;
+    const tailKey = brandKey(tail);
+    // Brand match: "Aldergrove Star" ↔ aldergrovestar.com, "Hoy" ↔ hoy.es, "NPR & Houston Public Media" ↔ houstonpublicmedia.org
+    const namesOutlet = tailKey.length >= 3 && (
+      hostKey.includes(tailKey)
+      || (hostKey.length >= 3 && tailKey.startsWith(hostKey))
+      || (hostKey.length >= 5 && tailKey.includes(hostKey))
+      || tail.split(/\s*(?:&|and|\+)\s*/i).some((p) => brandKey(p).length >= 6 && hostKey.includes(brandKey(p))));
+    const tailWords = tail.trim().split(/\s+/).length;
+    const pipeSuffix = sep === '|' && tailWords <= 6;
+    if (namesOutlet || GENERIC_SUFFIX.test(tail.trim()) || pipeSuffix) out = head.trim();
+    else break;
+  }
+  return out;
+}
+
+export function hasCachedTitle(url) {
+  return !!cache.get(url)?.title;
+}
+
 export function bestTitle(url) {
   const c = cache.get(url);
-  if (c && c.title) return c.title;
+  if (c && c.title) return cleanTitle(c.title, url);
   return slugTitle(url);
 }
 
@@ -258,7 +309,7 @@ async function resolve(url) {
     if (isGeneric(title, url)) throw new Error('generic title');
     cache.set(url, { title, state: 'resolved', ts: Date.now() });
     dirty = true;
-    bus.emit('title', { url, title });
+    bus.emit('title', { url, title: cleanTitle(title, url) });
   } catch {
     cache.set(url, { title: null, state: 'failed', ts: Date.now() });
     dirty = true;
