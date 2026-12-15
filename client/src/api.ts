@@ -1,54 +1,71 @@
-import type { FeatureCollection, RegionResponse, View } from './types';
+import type { Article, FeatureCollection, RegionResponse, View } from './types';
 
-export async function fetchJson<T>(url: string): Promise<T> {
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, url: string) {
+    super(`HTTP ${status} for ${url}`);
+    this.status = status;
+  }
+}
+
+export async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
+  if (!res.ok) throw new ApiError(res.status, url);
   return res.json() as Promise<T>;
 }
 
 export function regionUrl(view: View, n = 10): string {
   switch (view.level) {
     case 'global':
-      return `/api/regions/global?n=${n}`;
-    case 'continent':
-      return `/api/regions/continent/${encodeURIComponent(view.id)}?n=${n}`;
+      return `/api/regions/world?n=${n}`;
     case 'country':
-      return `/api/regions/country/${view.id}?n=${n}`;
+      return `/api/regions/country/${encodeURIComponent(view.id)}?n=${n}`;
     case 'admin1':
-      return `/api/regions/admin1/${view.country}/${encodeURIComponent(view.id)}?n=${n}`;
+      return `/api/regions/admin1/${encodeURIComponent(view.country)}/${encodeURIComponent(view.id)}?n=${n}`;
   }
 }
 
-/* Boundary files are big and static — cache the promises for the session. */
+/* Boundary files are static and big — cache the promises for the session. */
 const boundaryCache = new Map<string, Promise<FeatureCollection | null>>();
 
 export function fetchBoundaries(url: string): Promise<FeatureCollection | null> {
   let p = boundaryCache.get(url);
   if (!p) {
     p = fetch(url)
-      .then((res) => (res.ok ? (res.json() as Promise<FeatureCollection>) : null))
-      .catch(() => null);
+      .then((res) => {
+        if (res.status === 404) return null; // boundaries unavailable for this country
+        if (!res.ok) throw new ApiError(res.status, url);
+        return res.json() as Promise<FeatureCollection>;
+      })
+      .catch(() => {
+        boundaryCache.delete(url); // allow a retry after a transient failure
+        return null;
+      });
     boundaryCache.set(url, p);
   }
   return p;
 }
 
-export function boundariesUrlFor(view: View): string | null {
+export function boundariesUrlFor(view: View): string {
   switch (view.level) {
     case 'global':
-      return '/api/boundaries/continents';
-    case 'continent':
       return '/api/boundaries/countries';
     case 'country':
+      return `/api/boundaries/admin1/${encodeURIComponent(view.id)}`;
     case 'admin1':
-      return `/api/boundaries/admin1/${view.level === 'country' ? view.id : view.country}`;
+      return `/api/boundaries/admin1/${encodeURIComponent(view.country)}`;
   }
 }
 
 export function formatCount(n: number): string {
-  if (n >= 10000) return `${Math.round(n / 1000)}k`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  if (n >= 100000) return `${Math.round(n / 1000)}k`;
+  if (n >= 10000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  if (n >= 1000) return `${(n / 1000).toFixed(2).replace(/\.?0+$/, '')}k`;
   return String(n);
+}
+
+export function exactCount(n: number): string {
+  return new Intl.NumberFormat('en-US').format(n);
 }
 
 export function formatAge(hours: number): string {
@@ -75,4 +92,23 @@ export function esc(s: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+export function headline(a: Pick<Article, 'url' | 'title' | 'domain'>, titles?: Record<string, string>): string {
+  return (titles && titles[a.url]) || a.title || a.domain;
+}
+
+export function langLabel(lang: string): string {
+  if (!lang || lang === 'eng') return '';
+  const names: Record<string, string> = {
+    fra: 'French', deu: 'German', spa: 'Spanish', por: 'Portuguese', ita: 'Italian', nld: 'Dutch',
+    ara: 'Arabic', rus: 'Russian', ukr: 'Ukrainian', zho: 'Chinese', jpn: 'Japanese', kor: 'Korean',
+    hin: 'Hindi', tur: 'Turkish', pol: 'Polish', swe: 'Swedish', nor: 'Norwegian', dan: 'Danish',
+    fin: 'Finnish', ces: 'Czech', ell: 'Greek', heb: 'Hebrew', ind: 'Indonesian', vie: 'Vietnamese',
+    tha: 'Thai', fas: 'Persian', ron: 'Romanian', hun: 'Hungarian', hrv: 'Croatian', srp: 'Serbian',
+    bul: 'Bulgarian', slk: 'Slovak', slv: 'Slovenian', lit: 'Lithuanian', lav: 'Latvian', est: 'Estonian',
+    cat: 'Catalan', glg: 'Galician', eus: 'Basque', ben: 'Bengali', tam: 'Tamil', urd: 'Urdu',
+    swa: 'Swahili', amh: 'Amharic', zul: 'Zulu', afr: 'Afrikaans',
+  };
+  return names[lang] || lang.toUpperCase();
 }

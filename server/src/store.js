@@ -1,65 +1,90 @@
 import { config } from './config.js';
 import { bus, log } from './util.js';
+import { computeStoryKey, isSoftStory } from './stories.js';
 
 export const store = {
-  /** url -> article record */
+  /** canonical url -> article record */
   articles: new Map(),
-  /** FIPS country code -> [url] */
+  /** GDELT FIPS country code -> Set<url> (maintained incrementally) */
   byCountry: new Map(),
   lastFileTs: null,
+  lastTranslatedFileTs: null,
   loadedSlots: new Set(),
   filesLoaded: 0,
+  translationFilesLoaded: 0,
   backfill: { done: 0, total: 0, active: false },
   generation: 0,
 };
 
-export function ingest(articles, fileTs) {
+function indexAdd(article) {
+  for (const cc of article.ccs) {
+    let set = store.byCountry.get(cc);
+    if (!set) { set = new Set(); store.byCountry.set(cc, set); }
+    set.add(article.url);
+  }
+}
+
+function indexRemove(article) {
+  for (const cc of article.ccs) {
+    const set = store.byCountry.get(cc);
+    if (!set) continue;
+    set.delete(article.url);
+    if (set.size === 0) store.byCountry.delete(cc);
+  }
+}
+
+function removeArticle(url, article) {
+  store.articles.delete(url);
+  indexRemove(article);
+}
+
+/**
+ * Merge a parsed GDELT file into the rolling window.
+ * Indexes are updated incrementally: an ingest is O(new articles), never O(all articles).
+ */
+export function ingest(articles, fileTs, kind = 'eng') {
   let added = 0, updated = 0;
   for (const a of articles) {
+    a.storyKey = computeStoryKey(a.url);
+    a.soft = isSoftStory(a);
     const prev = store.articles.get(a.url);
-    if (prev) {
-      if (a.date >= prev.date) {
-        a.title = prev.title;
-        a.titleState = prev.titleState;
-        store.articles.set(a.url, a);
-        updated++;
-      }
-    } else {
+    if (!prev) {
       store.articles.set(a.url, a);
+      indexAdd(a);
       added++;
+      continue;
     }
+    if (a.date < prev.date) continue;
+    // Keep the country index consistent if the new snapshot mentions different places.
+    indexRemove(prev);
+    store.articles.set(a.url, a);
+    indexAdd(a);
+    updated++;
   }
   evict();
-  rebuildIndexes();
   if (fileTs) {
-    store.loadedSlots.add(fileTs);
-    if (!store.lastFileTs || fileTs > store.lastFileTs) store.lastFileTs = fileTs;
+    store.loadedSlots.add(`${fileTs}:${kind}`);
+    if (kind === 'eng') {
+      if (!store.lastFileTs || fileTs > store.lastFileTs) store.lastFileTs = fileTs;
+      store.filesLoaded++;
+    } else {
+      if (!store.lastTranslatedFileTs || fileTs > store.lastTranslatedFileTs) store.lastTranslatedFileTs = fileTs;
+      store.translationFilesLoaded++;
+    }
   }
-  store.filesLoaded++;
   store.generation++;
   bus.emit('feed');
-  log(`ingest ${fileTs}: +${added} new, ${updated} updated -> ${store.articles.size} articles`);
+  log(`ingest ${kind} ${fileTs}: +${added} new, ${updated} updated -> ${store.articles.size} articles`);
 }
 
 function evict() {
   const cutoff = Date.now() - config.windowHours * 3600e3;
   for (const [url, a] of store.articles) {
-    if (a.date < cutoff) store.articles.delete(url);
+    if (a.date < cutoff) removeArticle(url, a);
   }
   if (store.articles.size > config.maxArticles) {
     const sorted = [...store.articles.values()].sort((x, y) => x.date - y.date);
     const excess = store.articles.size - config.maxArticles;
-    for (let i = 0; i < excess; i++) store.articles.delete(sorted[i].url);
-  }
-}
-
-function rebuildIndexes() {
-  store.byCountry.clear();
-  for (const a of store.articles.values()) {
-    for (const cc of a.ccs) {
-      let arr = store.byCountry.get(cc);
-      if (!arr) { arr = []; store.byCountry.set(cc, arr); }
-      arr.push(a.url);
-    }
+    for (let i = 0; i < excess; i++) removeArticle(sorted[i].url, sorted[i]);
   }
 }

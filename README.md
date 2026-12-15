@@ -1,123 +1,186 @@
-# Atlas Wire — real-time world news on a living map
+# Atlas Wire — top news for every country, live on one map
 
-Atlas Wire combines a real interactive world map with real, live news articles.
-Every article is geolocated (country, state/province, city) by the GDELT Project,
-so you can drill from the **whole world → continent → country → state/province**
-and see the **biggest story in each region**, ranked by how heavily it is being
-covered there.
+**Repo:** [github.com/capostoli/atlas-wire](https://github.com/capostoli/atlas-wire)
+
+Atlas Wire turns the newest GDELT news firehose into a single, legible world map.
+Every country is shaded by live story volume; hover any country to read its top
+headline, click to open its dossier, then drill from **world → country → state/province**
+with city-level activity on top.
+
+![Atlas Wire v0.2](https://img.shields.io/badge/iteration-v0.2%20%C2%B7%20country--first-F5B841) ![CI](https://github.com/capostoli/atlas-wire/actions/workflows/ci.yml/badge.svg)
 
 ## Quick start
 
-Requires Node.js 20+ (built and tested on Node 25).
+Requires Node.js 20+ (tested on Node 25).
 
 ```bash
 npm install
-npm run dev
+npm run dev        # server :8787 + client http://localhost:5173
 ```
 
-Open **http://localhost:5173**. The server (port 8787) downloads the newest
-15-minute GDELT file first — the map lights up within seconds — then backfills
-the last 6 hours of news in the background.
-
-For a production-style single process:
+Production-style single process:
 
 ```bash
-npm start        # builds the client, serves everything on http://127.0.0.1:8787
+npm start          # builds the client and serves everything on http://127.0.0.1:8787
 ```
+
+No API keys are required. On startup the server loads the newest English and
+translingual GDELT GKG files (the map is live in ~2 seconds), then backfills the
+rolling 6-hour window in the background (~45 seconds, ~70k stories from ~235
+countries at the time of writing).
+
+## What changed in v0.2 (the 100× iteration)
+
+| Area | v0.1 baseline | v0.2 |
+| --- | --- | --- |
+| **Map entry** | Continents first; countries only inside a continent | **World map of countries** — hover for the top story, click straight into a country |
+| **Basemap** | CARTO raster (now returns “API key required” tiles) | OpenFreeMap vector dark style, re-tinted for Atlas Wire — no key, crisp at every zoom |
+| **News coverage** | English feed only (~26k stories) | **English + GDELT translingual feed** (~70k stories, local-language outlets worldwide, language shown on the lead card) |
+| **Ranking** | One URL per record; listicles with 80 place tags dominated | **Story clustering by slug fingerprint**, coverage = distinct outlets, focus + specificity weights, soft-news damping, source diversity |
+| **Titles** | Raw lowercase slugs when sites block scrapers | Sentence-case humanizer with acronyms/proper nouns; fixed apostrophe-truncating `og:title` parser; worker concurrency 10 |
+| **Live updates** | Every resolved headline rebuilt all map markers and GeoJSON | Headlines are batched over SSE and patched into React state; **map geometry, markers and camera never rerender on a title update** |
+| **Ingest** | Rebuilt country indexes on every file, parsed on the API thread | Incremental O(new) indexing; download/unzip/parse in a **worker thread**; deduped locations with mention counts |
+| **Boundaries** | 2.28 MB countries + 4.80 MB USA ADM1, uncompressed | Pre-simplified (Douglas–Peucker) + gzip: countries **282 KB** on the wire, USA ADM1 **548 KB** |
+| **ADM1 assignment** | Brute-force point-in-polygon every generation | Spatial grid + cross-generation location→region memoization |
+| **Initial JS** | 1.30 MB (363 KB gzip) single bundle | **257 KB (80 KB gzip)** shell + lazy-loaded MapLibre chunk |
+| **Discovery** | Click continents / labels only | Country command palette (`/` or `⌘K`/`Ctrl+K`), shareable URLs (`/country/USA`, `/country/USA/region/...`), breadcrumbs, back/forward, Esc up |
+| **UI** | Functional dark map | Redesigned dossier with regional rail, ranked runners, clearer lead metrics, map controls, loading/empty/error/offline states, refresh-safe layout, mobile bottom sheet |
+| **Process** | No git, no tests, no CI | GitHub repo, 20 unit tests (`node:test`), TypeScript checks, GitHub Actions CI, documented API and iteration log |
 
 ## How it works
 
 ```
-GDELT GKG 2.0 feed ──► Node server ──► REST + SSE ──► React + MapLibre GL
-(every 15 min,          │                               │
- ~3 MB zipped,          ├─ parses & geolocates articles ├─ choropleth drill-down
- no API key)            ├─ rolling 6 h window           ├─ lead-story dossier
-                        ├─ ranks per region             ├─ live title updates
-USGS earthquakes ──────►├─ hazard layers                └─ hover tooltips
-NASA EONET events ─────►┘
+GDELT GKG 2.0 (English + translingual, every 15 min)
+        │
+        ▼
+Worker thread: download → unzip → parse (dedupe locations, themes, lang)
+        │
+        ▼
+Incremental store: rolling 6h window, url dedupe, FIPS country sets, story keys
+        │
+        ▼
+Ranking engine: story clusters → coverage × recency × focus × spread × damping
+        │
+        ▼
+REST + SSE (compressed, ETag)  ──►  React 19 + lazy MapLibre GL + OpenFreeMap
+        │
+USGS quakes + NASA EONET ─────────►  toggleable hazard layers
 ```
+
+### Ranking — “the biggest story here”
+
+GDELT emits one record per article; a single wire story can appear on 100+ sites.
+Atlas Wire fingerprints each URL slug (first four meaningful words) into a story
+cluster and scores the **story**, not the loudest URL:
+
+```
+score = (1 + ln(1 + coverage))            distinct outlets covering it here
+      × exp(−ageHours / 8)                recency (newest record in cluster)
+      × (1 + 0.10 ln(1 + mentions))       location mentions here (mild)
+      × (1 + 0.08 ln(1 + spread))         countries touched
+      × (0.4 + 0.6 × focus)               share of article places inside this region
+      × softFactor (0.6)                  listicles / lifestyle / deals heuristic
+      × farmFactor                        location-farm damping
+      × specificFactor (0.45)             no state/city evidence — only a country adjective
+```
+
+Location types are weighted (state/city 1.0, landmark/water 0.6, country 0.35) to
+damp GDELT false positives such as “French” → France. Top lists allow at most two
+stories per outlet. Lead cards report **outlets · mentions here · countries spanned**.
 
 ### Data sources (all free, no API keys)
 
 | Source | What it provides | Update cadence |
 | --- | --- | --- |
-| [GDELT GKG 2.0](https://www.gdeltproject.org/) | Every monitored news article worldwide, with locations (lat/lon, country, ADM1), tone, themes, social image, URL — 65 languages machine-translated | 15 minutes |
-| [Natural Earth](https://www.naturalearthdata.com/) | Country boundaries, continents, FIPS↔ISO mapping (public domain) | static |
-| [geoBoundaries](https://www.geoboundaries.org/) | State/province (ADM1) boundaries for every country, loaded on demand | static |
-| [USGS](https://earthquake.usgs.gov/) | M2.5+ earthquakes, last 24 h (toggleable layer) | 5 minutes |
-| [NASA EONET](https://eonet.gsfc.nasa.gov/) | Open natural events: wildfires, storms, volcanoes, floods (toggleable layer) | 15 minutes |
-| CARTO / OpenStreetMap | Dark basemap tiles | live |
+| [GDELT GKG 2.0](https://www.gdeltproject.org/) | Global news articles with locations, tone, themes, image, URL; English + 65-language translingual feed | 15 min (translingual delayed) |
+| [Natural Earth](https://www.naturalearthdata.com/) | Country metadata, FIPS↔ISO3 mapping, labels (public domain) | static |
+| [geoBoundaries](https://www.geoboundaries.org/) | State/province (ADM1) boundaries, fetched on demand | static |
+| [OpenFreeMap](https://openfreemap.org/) / [OpenStreetMap](https://www.openstreetmap.org/copyright) | Vector basemap tiles + labels | live / static |
+| [USGS](https://earthquake.usgs.gov/) | M2.5+ earthquakes, last 24 h (toggleable) | 5 min |
+| [NASA EONET](https://eonet.gsfc.nasa.gov/) | Open wildfires, storms, volcanoes, floods (toggleable) | 15 min |
 
 GKG records carry URLs but no headlines, so the server resolves titles in the
-background: it reads `og:title` from the article page (cached on disk), with an
-instant fallback that humanizes the URL slug. Resolved titles stream to the
-browser over Server-Sent Events.
+background (`og:title` / `twitter:title` / `<title>`), caches them in memory and on
+disk, and streams results to the browser over SSE. When a site blocks bots, a
+sentence-case URL-slug fallback keeps the headline readable.
 
-### The four levels
+### URL routes
 
-1. **World** — continents shaded by story volume; click a continent.
-2. **Continent** — countries shaded by volume; click a country.
-3. **Country** — states/provinces shaded by volume (point-in-polygon assignment
-   of every location an article mentions); city activity points; click a province.
-4. **State / province** — city-level activity points and the region's ranked stories.
+- `/` — world view
+- `/country/USA` — country view
+- `/country/USA/region/US-CA` — state/province view
 
-Navigate with clicks, the breadcrumb, or **Esc** to go up one level.
+`/` or `⌘K`/`Ctrl+K` opens the country palette. `Esc` goes up one level.
 
-### Ranking — "the biggest story here"
+## API
 
-```
-score = (1 + ln(1 + mentionsInRegion))   how heavily the article covers this region
-      × exp(−ageHours / 8)               recency decay
-      × (1 + 0.15 × ln(1 + spread))      global spread (countries + locations mentioned)
-```
+| Endpoint | Description |
+| --- | --- |
+| `GET /api/regions/world?n=10` | World top stories + every active country (`regions[]` with `top`) |
+| `GET /api/regions/country/:iso3?n=10` | Country top stories, ADM1 children with top story, city points |
+| `GET /api/regions/admin1/:iso3/:shapeId?n=10` | State/province top stories + city points |
+| `GET /api/countries` | Lightweight country index for search |
+| `GET /api/boundaries/countries` | Simplified world countries GeoJSON (gzip) |
+| `GET /api/boundaries/admin1/:iso3` | Simplified ADM1 GeoJSON (gzip, cached) |
+| `GET /api/stream` | SSE: `status`, `title`, `quakes`, `events` |
+| `GET /api/status`, `/api/health` | Feed state / liveness |
+| `GET /api/article?url=…` | Article detail with locations |
+| `GET /api/quakes`, `/api/events` | Hazard layer data |
 
-Top lists are source-diverse (max 2 articles per outlet). The dossier shows the
-lead story with a "why it leads" breakdown, then the runners-up; clicking a
-runner-up promotes it to the lead card. The API already accepts `?n=` (1–25)
-for the future top-N toggle.
+`n` is clamped to 1–25. `/api/regions/global` remains as a v0.1 alias for `/api/regions/world`.
 
 ## Configuration
-
-Environment variables (server):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PORT` | `8787` | Server port |
+| `HOST` | `127.0.0.1` | Bind address |
 | `WINDOW_HOURS` | `6` | Rolling news window kept in memory |
 | `MAX_ARTICLES` | `150000` | Hard cap on stored articles |
+| `TITLE_CONCURRENCY` | `10` | Parallel headline fetches |
+| `TRANSLATED_FEED` | `1` | Set to `0` to skip the translingual feed |
 
-## Project layout
+## Testing & project layout
+
+```bash
+npm run typecheck   # client TypeScript
+npm test            # 20 server unit tests (node:test, no network)
+npm run build       # production client bundle
+npm run check       # all three (what CI runs)
+```
 
 ```
 server/src/
-  feed.js          GDELT lastupdate watcher, download, 404 walk-back, backfill
-  gdelt/gkg.js     GKG 2.0 TSV parser (locations, tone, themes, images)
-  store.js         rolling window, dedupe, country index
-  regions.js       relevance scoring + region responses (cached 60 s)
-  boundaries.js    geoBoundaries ADM1 cache + point-in-polygon assignment
-  titles.js        og:title resolver, slug fallback, disk cache, SSE push
-  geo/countries.js Natural Earth loading, FIPS→ISO3, continent grouping
-  extras.js        USGS + NASA EONET pollers
+  index.js          Express app: API, SSE, compression, static client
+  feed.js           GDELT watcher/backfill (English + translingual)
+  feedWorker.js     worker thread: download + unzip + parse
+  gdelt/gkg.js      GKG 2.0 parser (location dedupe, mention counts, themes, lang)
+  store.js          incremental rolling window + country indexes
+  stories.js        story fingerprints + soft-news heuristic
+  regions.js        story-cluster ranking, world/country/ADM1 responses, cache
+  boundaries.js     geoBoundaries cache, spatial grid, ADM1 assignment, city points
+  titles.js         og:title resolver, slug humanizer, disk cache, SSE push
+  geo/countries.js  Natural Earth loading, short names, FIPS→ISO3
+  geo/simplify.js   Ramer–Douglas–Peucker geometry simplification
+  extras.js         USGS + NASA EONET pollers
+server/test/        unit tests for parser, stories, ranking, store, boundaries
 client/src/
-  map/MapView.tsx  MapLibre map: choropleth, labels, tooltips, hazard layers
-  components/      breadcrumb, dossier panel, legend/status
-  App.tsx          navigation stack, live SSE state, data joining
+  App.tsx           routing/history, SWR data loading, SSE, batched titles
+  map/MapView.tsx   MapLibre map: choropleth, markers, tooltips, hazards
+  map/baseStyle.ts  OpenFreeMap style tuning + heat ramp
+  components/       Topbar, Dossier, Legend, CountrySearch
+.github/workflows/  CI (typecheck + test + build)
 ```
 
-## Roadmap
+## Iteration log
 
-- **Top-N toggle** in the dossier (API support already in place)
-- GDELT DOC 2.0 enrichment for mainstream headlines (rate-limited, queued)
-- More free sources: ReliefWeb humanitarian reports, outlet RSS feeds
-- Story clustering (dedupe the same story across outlets)
-- ADM2 (county/district) level for selected countries
-- Time scrubber over the rolling window
+See [docs/ITERATIONS.md](docs/ITERATIONS.md). Next up: cross-outlet clustering by
+title similarity (not just slugs), more local feeds, time scrubber, and a hosted
+demo deployment.
 
 ## Attribution & terms
 
-- News data: [The GDELT Project](https://www.gdeltproject.org/) — free for any
-  use with citation and a link (this app links GDELT in the map attribution).
-- Basemap © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, © [CARTO](https://carto.com/attributions).
-- Boundaries: [Natural Earth](https://www.naturalearthdata.com/) (public domain) and
-  [geoBoundaries](https://www.geoboundaries.org/) (CC BY 4.0).
+- News data: [The GDELT Project](https://www.gdeltproject.org/) — free to use with citation and a link.
+- Basemap: [OpenFreeMap](https://openfreemap.org/), [OpenMapTiles](https://openmaptiles.org/), © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors.
+- Boundaries: [Natural Earth](https://www.naturalearthdata.com/) (public domain) and [geoBoundaries](https://www.geoboundaries.org/) (CC BY 4.0).
 - Earthquakes: [USGS](https://earthquake.usgs.gov/). Natural events: [NASA EONET](https://eonet.gsfc.nasa.gov/).

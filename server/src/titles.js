@@ -14,7 +14,6 @@ const cache = new Map(); // url -> { title, state: 'resolved'|'failed', ts }
 const queue = [];
 const queued = new Set();
 const inflight = new Set();
-const CONCURRENCY = 3;
 const CACHE_FILE = path.join(config.dataDir, 'title-cache.json');
 const MAX_CACHE = 60000;
 let dirty = false;
@@ -39,11 +38,86 @@ export function loadTitleCache() {
         const entries = [...cache.entries()].sort((a, b) => a[1].ts - b[1].ts);
         for (let i = 0; i < entries.length - MAX_CACHE; i++) cache.delete(entries[i][0]);
       }
+      fs.mkdirSync(path.dirname(CACHE_FILE), { recursive: true });
       fs.writeFileSync(CACHE_FILE, JSON.stringify(Object.fromEntries(cache)));
     } catch (e) {
       warn('title cache save failed:', e.message);
     }
   }, 60000).unref();
+}
+
+const SLUG_SUFFIX = /\.(html?|php|aspx?|jsp|ece|cms|amp|story|shtml)$/i;
+const OPAQUE_HEX = /^[0-9a-f]{8,}([-_][0-9a-f]+)*$/i;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-/i;
+
+// Fallback headline polish: keep sentence case, but restore acronyms and the
+// proper nouns readers expect to see capitalized when a site blocks og:title.
+const ACRONYMS = new Set((
+  'ai bp bbc ceo cia cnn covid eu fbi g20 g7 gdp gbp usd eur inr aud cad jpy cny rub hiv imf irs isis nato ' +
+  'nba nfl nhs opec pga phd uae uk unesco unicef usa ussr wbc wto'
+).split(' '));
+
+const PROPER = new Set((
+  'donald elon melania ivanka jared kamala bernie hillary obama biden ' +
+  'trump putin biden harris walz vance musk zelensky zelenskyy macron starmer burnham johnson farage modi xi jinping ' +
+  'netanyahu erdogan merz scholz meloni orban lukashenko khamenei rubio hegseth powell mamdani newsom hochul obama ' +
+  'clinton sanders hawley carney poilievre trudeau milei lula bolsonaro sheinbaum ramaphosa tinubu khan shehbaz ' +
+  'sharif gandhi rahul kaur pretti kirk jesus christ bible quran ' +
+  'america american americans britain british england english scotland scottish wales welsh ireland irish france french ' +
+  'germany german italy italian spain spanish portugal portuguese netherlands dutch belgium belgian switzerland swiss ' +
+  'sweden swedish norway norwegian denmark danish finland finnish iceland poland polish ukraine ukrainian russia russian ' +
+  'belarus belarusian china chinese taiwan taiwanese japan japanese korea korean india indian pakistan pakistani ' +
+  'bangladesh bangladeshi nepal bhutan afghanistan afghan iran iranian iraq iraqi syria syrian israel israeli palestine ' +
+  'palestinian gaza lebanon lebanese jordan jordanian egypt egyptian libya libyan tunisia algeria morocco sudan ethiopia ' +
+  'somalia kenya nigeria nigerian ghana africa african canada canadian mexico mexican brazil brazilian argentina ' +
+  'argentine chile chilean colombia colombian peru peruvian venezuela venezuelan cuba cuban haiti haitian australia ' +
+  'australian zealand indonesia indonesian philippines filipino vietnam vietnamese thailand thai malaysia malaysian ' +
+  'singapore singaporean myanmar burma burmese cambodia laos mongolia kazakhstan uzbekistan turkey turkish türkiye ' +
+  'greece greek austria austrian hungary hungarian czech czechia romania romanian bulgaria bulgarian serbia serbian ' +
+  'croatia croatian bosnia albania albanian europe european asia asian oceania antarctica arctic atlantic pacific ' +
+  'mediterranean kremlin pentagon congress senate parliament downing westminster brussels washington moscow beijing ' +
+  'kyiv kiev paris berlin london rome madrid tehran jerusalem tokyo seoul pyongyang delhi york california texas ' +
+  'florida ohio michigan georgia arizona nevada pennsylvania virginia carolina alabama alaska hawaii louisiana ' +
+  'missouri kansas kentucky tennessee oklahoma oregon colorado utah iowa indiana illinois wisconsin minnesota ' +
+  'maryland massachusetts connecticut delaware vermont maine montana idaho wyoming dakota nebraska arkansas ' +
+  'mississippi rhode jersey hampshire republican republicans democrat democrats labour tory tories conservative ' +
+  'monday tuesday wednesday thursday friday saturday sunday january february april june july september october november december'
+).split(' '));
+
+// Multi-word proper nouns restored as phrases (so "new rules" isn't title-cased).
+const PROPER_PHRASES = [
+  ['united states of america', 'United States of America'], ['united states', 'United States'],
+  ['united kingdom', 'United Kingdom'], ['united nations', 'United Nations'], ['european union', 'European Union'],
+  ['south korea', 'South Korea'], ['north korea', 'North Korea'], ['south sudan', 'South Sudan'],
+  ['south africa', 'South Africa'], ['south china sea', 'South China Sea'], ['new zealand', 'New Zealand'],
+  ['new york', 'New York'], ['new jersey', 'New Jersey'], ['new mexico', 'New Mexico'],
+  ['new hampshire', 'New Hampshire'], ['white house', 'White House'], ['supreme court', 'Supreme Court'],
+  ['middle east', 'Middle East'], ['west bank', 'West Bank'], ['sri lanka', 'Sri Lanka'],
+  ['tel aviv', 'Tel Aviv'], ['wall street', 'Wall Street'], ['saudi arabia', 'Saudi Arabia'],
+  ['red sea', 'Red Sea'], ['black sea', 'Black Sea'], ['downing street', 'Downing Street'],
+  ['new delhi', 'New Delhi'], ['los angeles', 'Los Angeles'], ['san francisco', 'San Francisco'],
+  ['hong kong', 'Hong Kong'], ['buenos aires', 'Buenos Aires'], ['cape town', 'Cape Town'],
+];
+
+export function humanizeSlug(text) {
+  const sentence = text.split(' ').map((word, i) => {
+    if (!word) return word;
+    const lower = word.toLowerCase();
+    if (ACRONYMS.has(lower)) return lower.toUpperCase();
+    const m = /^([a-z]+)(\d+)$/.exec(lower);
+    if (m && ACRONYMS.has(m[1])) return `${m[1].toUpperCase()}${m[2]}`;
+    const bare = lower.replace(/['’]s$/, '');
+    if (PROPER.has(lower) || PROPER.has(bare)) {
+      return word.charAt(0).toUpperCase() + word.slice(1);
+    }
+    if (i === 0) return word.charAt(0).toUpperCase() + word.slice(1);
+    return word;
+  }).join(' ');
+  let out = sentence;
+  for (const [from, to] of PROPER_PHRASES) {
+    out = out.replace(new RegExp(`\\b${from}\\b`, 'gi'), to);
+  }
+  return out;
 }
 
 /** Humanize the URL slug as an immediate headline fallback. */
@@ -52,15 +126,24 @@ export function slugTitle(url) {
     const u = new URL(url);
     const segs = u.pathname.split('/').filter(Boolean);
     for (let i = segs.length - 1; i >= Math.max(0, segs.length - 2); i--) {
-      let seg = segs[i].replace(/\.(html?|php|aspx?|jsp|ece|cms|amp|story)$/i, '');
-      seg = seg.replace(/^\d{4,}[-_]/, ''); // numeric article-id prefix
-      seg = seg.replace(/^(article|story)[_-]/i, '');
-      if (/^[0-9a-f]{8,}([-_][0-9a-f]+)*$/i.test(seg)) continue; // opaque hash
-      if (/^\d+$/.test(seg)) continue; // numeric id
-      if (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(seg)) continue; // uuid
-      seg = decodeURIComponent(seg).replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
-      if (seg.length >= 15 && seg.split(' ').length >= 3) {
-        return seg.charAt(0).toUpperCase() + seg.slice(1);
+      let seg = segs[i].replace(SLUG_SUFFIX, '');
+      if (OPAQUE_HEX.test(seg) || /^\d+$/.test(seg) || UUID.test(seg)) continue;
+      // Strip common CMS id/date prefixes: "26821426.donald-trump...", "2026-12-15-story..."
+      seg = seg.replace(/^\d{4}[-_]\d{1,2}[-_]\d{1,2}[-_](?=[A-Za-z])/, '');
+      seg = seg.replace(/^\d{1,2}[-_]\d{1,2}[-_](?=[A-Za-z])/, '');
+      seg = seg.replace(/^\d{4,}[._-](?=[A-Za-z])/, '');
+      seg = seg.replace(/^(article|story|news)[_-](?=[A-Za-z])/i, '');
+      if (!seg || /^\d+$/.test(seg) || OPAQUE_HEX.test(seg) || UUID.test(seg)) continue;
+      let decoded;
+      try { decoded = decodeURIComponent(seg); } catch { decoded = seg; }
+      decoded = decoded.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim();
+      // Drop CMS id tails such as "… zr 94640990" or "… 12345678".
+      decoded = decoded.replace(/\s+(?:zr|art|rrt|ntrc|id)\s+\d{4,}$/i, '').replace(/\s+\d{6,}$/, '');
+      if (!decoded) continue;
+      const words = decoded.split(' ').filter(Boolean);
+      const nonLatin = /[^\u0000-\u024f]/.test(decoded);
+      if ((decoded.length >= 12 && words.length >= 3) || (nonLatin && decoded.length >= 8)) {
+        return humanizeSlug(decoded);
       }
     }
   } catch { /* ignore */ }
@@ -82,6 +165,7 @@ export function titleState(url) {
 
 export function ensureTitles(urls) {
   for (const url of urls) {
+    if (!url) continue;
     const c = cache.get(url);
     if (c && (c.state === 'resolved' || (c.state === 'failed' && Date.now() - c.ts < 3600e3))) continue;
     if (!queued.has(url) && !inflight.has(url)) {
@@ -93,7 +177,8 @@ export function ensureTitles(urls) {
 }
 
 function pump() {
-  while (inflight.size < CONCURRENCY && queue.length) {
+  const concurrency = config.titleConcurrency;
+  while (inflight.size < concurrency && queue.length) {
     const url = queue.shift();
     queued.delete(url);
     inflight.add(url);
@@ -104,13 +189,27 @@ function pump() {
   }
 }
 
+function extractMetaTitle(html, keys) {
+  const tags = html.match(/<meta\b[^>]*>/gi) || [];
+  for (const key of keys) {
+    const attrRe = new RegExp(`(?:property|name)\\s*=\\s*["']${key}["']`, 'i');
+    for (const tag of tags) {
+      if (!attrRe.test(tag)) continue;
+      // Quote-aware content match: an apostrophe inside a double-quoted value
+      // (e.g. content="Jesus' family...") must not truncate the headline.
+      const m = tag.match(/content\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+      if (m) {
+        const value = m[1] ?? m[2];
+        if (value) return value;
+      }
+    }
+  }
+  return null;
+}
+
 function extractTitle(html) {
-  const og =
-    html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ||
-    html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i) ||
-    html.match(/<meta[^>]+name=["']twitter:title["'][^>]+content=["']([^"']+)["']/i) ||
-    html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:title["']/i);
-  if (og) return og[1];
+  const meta = extractMetaTitle(html, ['og:title', 'twitter:title']);
+  if (meta) return meta;
   const t = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   return t ? t[1] : null;
 }
@@ -139,7 +238,7 @@ async function resolve(url) {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const ct = res.headers.get('content-type') || '';
     if (!ct.includes('html') && !ct.includes('xml') && ct !== '') throw new Error(`content-type ${ct}`);
-    // read at most 300 KB
+    // read at most 300 KB, stopping as soon as a title is available
     const reader = res.body.getReader();
     const chunks = [];
     let size = 0;
@@ -155,7 +254,7 @@ async function resolve(url) {
     const html = Buffer.concat(chunks).toString('utf8');
     let title = extractTitle(html);
     if (!title) throw new Error('no title tag');
-    title = decodeEntities(title).replace(/\s+/g, ' ').trim().slice(0, 220);
+    title = decodeEntities(title).replace(/\s+/g, ' ').trim().slice(0, 240);
     if (isGeneric(title, url)) throw new Error('generic title');
     cache.set(url, { title, state: 'resolved', ts: Date.now() });
     dirty = true;

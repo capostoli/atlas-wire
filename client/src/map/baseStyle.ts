@@ -1,42 +1,57 @@
 import type { StyleSpecification } from 'maplibre-gl';
 
-/** Dark chartroom basemap: CARTO dark matter (no labels — we render our own),
- *  real OpenStreetMap data. Falls back to standard OSM tiles if CARTO fails. */
-export function baseStyle(): StyleSpecification {
-  return {
-    version: 8,
-    name: 'Atlas Wire dark',
-    sources: {
-      basemap: {
-        type: 'raster',
-        tiles: [
-          'https://a.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}@2x.png',
-          'https://b.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}@2x.png',
-          'https://c.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}@2x.png',
-        ],
-        tileSize: 256,
-        attribution:
-          '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors © <a href="https://carto.com/attributions">CARTO</a> · News: <a href="https://www.gdeltproject.org/">GDELT</a> · Boundaries: <a href="https://www.geoboundaries.org/">geoBoundaries</a>',
-      },
-    },
-    layers: [
-      {
-        id: 'base',
-        type: 'raster',
-        source: 'basemap',
-        paint: { 'raster-opacity': 0.92 },
-      },
-    ],
-  };
+/**
+ * Atlas Wire basemap: OpenFreeMap's "dark" vector style (OpenStreetMap data,
+ * no API key, free for anyone). We fetch the style JSON and tune it for the
+ * chartroom palette, then drop built-in country/state labels because the app
+ * renders its own live region labels.
+ */
+const STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
+
+const removedLabelIds = new Set([
+  'place_country_major', 'place_country_minor', 'place_country_other', 'place_state',
+]);
+
+let stylePromise: Promise<StyleSpecification | string> | null = null;
+
+export function loadBaseStyle(): Promise<StyleSpecification | string> {
+  if (!stylePromise) {
+    stylePromise = fetch(STYLE_URL)
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json() as Promise<StyleSpecification>;
+      })
+      .then((style) => {
+        style.layers = (style.layers || []).filter((l) => !removedLabelIds.has(l.id));
+        for (const layer of style.layers) {
+          if (layer.id === 'background' && layer.type === 'background') {
+            layer.paint = { ...(layer.paint || {}), 'background-color': '#07101c' };
+          }
+          if (layer.id === 'water' && layer.type === 'fill') {
+            layer.paint = { ...(layer.paint || {}), 'fill-color': '#0c1c30' };
+          }
+          if (layer.id === 'landcover_wood' && layer.type === 'fill') {
+            layer.paint = { ...(layer.paint || {}), 'fill-color': '#0d1d31' };
+          }
+        }
+        return style;
+      })
+      .catch(() => STYLE_URL); // MapLibre can load the remote style directly as a fallback
+  }
+  return stylePromise;
 }
 
+export const HEAT_EXPONENT = 0.3;
+
 export const HEAT_STOPS: [number, string][] = [
-  [0, '#12233B'],
-  [0.15, '#16324F'],
-  [0.4, '#1D5F7A'],
-  [0.65, '#2A7F8F'],
-  [0.85, '#E8B23A'],
-  [1, '#F2603C'],
+  [0, '#13253f'],
+  [0.2, '#173552'],
+  [0.4, '#1d5f7b'],
+  [0.56, '#2b8795'],
+  [0.64, '#4cb3a6'],
+  [0.72, '#f5b841'],
+  [0.86, '#f59b3b'],
+  [1, '#f2603c'],
 ];
 
 export const heatColor: any = [
@@ -47,3 +62,12 @@ export const heatColor: any = [
 ];
 
 export const EMPTY_FC: any = { type: 'FeatureCollection', features: [] };
+
+export const MAP_ATTRIBUTION = {
+  news: { label: 'GDELT', href: 'https://www.gdeltproject.org/' },
+  map: [
+    { label: 'OpenFreeMap', href: 'https://openfreemap.org/' },
+    { label: 'OpenStreetMap', href: 'https://www.openstreetmap.org/copyright' },
+  ],
+  boundaries: { label: 'geoBoundaries', href: 'https://www.geoboundaries.org/' },
+};

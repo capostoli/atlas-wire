@@ -1,4 +1,4 @@
-export type Level = 'global' | 'continent' | 'country' | 'admin1';
+export type Level = 'global' | 'country' | 'admin1';
 
 export type BBox = [number, number, number, number];
 
@@ -12,6 +12,9 @@ export interface Article {
   date: number;
   ageHours: number;
   lang: string;
+  /** Distinct outlets covering this story cluster in the region. */
+  sources: number;
+  /** Location mentions in the region across the cluster. */
   mentions: number;
   totalLocations: number;
   countries: number;
@@ -26,6 +29,8 @@ export interface ChildRegion {
   centroid: [number, number];
   bounds: BBox;
   top?: Article | null;
+  iso2?: string | null;
+  continent?: string;
 }
 
 export interface CityPoint {
@@ -41,53 +46,68 @@ interface RegionBase {
   name: string;
   count: number;
   articles: Article[];
-  bounds?: BBox;
-  centroid?: [number, number];
+  windowHours?: number;
+  updatedAt?: number;
 }
 
 export interface GlobalResponse extends RegionBase {
   level: 'global';
   regions: ChildRegion[];
+  countriesCovered?: number;
 }
-export interface ContinentResponse extends RegionBase {
-  level: 'continent';
-  id: string;
-  children: ChildRegion[];
-}
+
 export interface CountryResponse extends RegionBase {
   level: 'country';
   id: string;
+  iso2: string | null;
   continent: string;
   admin1Available: boolean;
   children: ChildRegion[];
   points: CityPoint[];
+  bounds: BBox;
+  centroid: [number, number];
 }
+
 export interface Admin1Response extends RegionBase {
   level: 'admin1';
   id: string;
   country: string;
   countryName: string;
   points: CityPoint[];
+  bounds: BBox;
+  centroid: [number, number];
 }
 
-export type RegionResponse =
-  | GlobalResponse
-  | ContinentResponse
-  | CountryResponse
-  | Admin1Response;
+export type RegionResponse = GlobalResponse | CountryResponse | Admin1Response;
 
 export type View =
   | { level: 'global' }
-  | { level: 'continent'; id: string; name: string }
-  | { level: 'country'; id: string; name: string }
+  | { level: 'country'; id: string; name: string; iso2?: string | null; continent?: string }
   | { level: 'admin1'; id: string; name: string; country: string; countryName: string };
+
+export interface CountryIndexItem {
+  id: string;
+  name: string;
+  iso2: string | null;
+  continent: string;
+  count: number;
+  centroid: [number, number];
+}
+
+export interface CountriesIndex {
+  countries: CountryIndexItem[];
+  total: number;
+  windowHours: number;
+}
 
 export interface Status {
   ready: boolean;
   articles: number;
   countries: number;
   lastFileTs: string | null;
+  lastTranslatedFileTs: string | null;
   filesLoaded: number;
+  translationFilesLoaded: number;
   windowHours: number;
   backfill: { done: number; total: number; active: boolean };
   generation: number;

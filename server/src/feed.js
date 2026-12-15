@@ -1,27 +1,74 @@
-import { unzipSync } from 'fflate';
+import { Worker } from 'node:worker_threads';
 import { config } from './config.js';
-import { fetchText, fetchBuffer, bus, log, warn, sleep } from './util.js';
-import { parseGkg } from './gdelt/gkg.js';
+import { fetchText, bus, log, warn, sleep } from './util.js';
 import { ingest, store } from './store.js';
 
 /**
- * GDELT GKG 2.0 ingestion.
- *  - newest 15-minute file loads first (app usable within seconds)
- *  - older slots backfill in the background up to the rolling window
- *  - lastupdate.txt is polled every 60s; new files download as they appear
+ * GDELT GKG 2.0 ingestion — English + translingual feeds.
+ *  - newest English 15-minute slot loads first (app usable within seconds)
+ *  - newest available translingual slot loads next (adds local-language outlets)
+ *  - older slots backfill in parallel in the background up to the rolling window
+ *  - lastupdate.txt is polled every 60s; new files load as they appear
+ *
+ * Download/unzip/parse run in a worker thread; only the fast index merge runs
+ * on the main thread, keeping the HTTP API responsive during backfill.
  */
 
-async function loadFile(ts) {
-  const buf = await fetchBuffer(config.gdelt.fileUrl(ts), {}, 120000);
-  const files = unzipSync(new Uint8Array(buf));
-  const name = Object.keys(files)[0];
-  if (!name) throw new Error('empty zip');
-  const text = new TextDecoder('utf-8').decode(files[name]);
-  const articles = parseGkg(text);
-  ingest(articles, ts);
+let worker = null;
+let seq = 0;
+const pending = new Map();
+
+function getWorker() {
+  if (worker) return worker;
+  worker = new Worker(new URL('./feedWorker.js', import.meta.url));
+  worker.on('message', (msg) => {
+    const p = pending.get(msg.id);
+    if (!p) return;
+    pending.delete(msg.id);
+    if (msg.ok) p.resolve(msg.articles);
+    else p.reject(new Error(msg.error));
+  });
+  const failAll = (err) => {
+    for (const p of pending.values()) p.reject(err);
+    pending.clear();
+    worker = null;
+  };
+  worker.on('error', (e) => failAll(new Error(`feed worker: ${e.message}`)));
+  worker.on('exit', (code) => { if (code !== 0 && worker) failAll(new Error(`feed worker exited (${code})`)); });
+  worker.unref();
+  return worker;
 }
 
-function tsMinus(ts, minutes) {
+function parseRemote(url) {
+  return new Promise((resolve, reject) => {
+    const id = ++seq;
+    pending.set(id, { resolve, reject });
+    getWorker().postMessage({ id, url });
+  });
+}
+
+async function loadFile(ts, kind = 'eng') {
+  const articles = await parseRemote(config.gdelt.fileUrl(ts, kind));
+  ingest(articles, ts, kind);
+  return articles.length;
+}
+
+const inflightSlots = new Set();
+
+/** Load a slot at most once even if backfill and the live poller race. */
+async function loadSlot(ts, kind) {
+  const key = `${ts}:${kind}`;
+  if (store.loadedSlots.has(key) || inflightSlots.has(key)) return false;
+  inflightSlots.add(key);
+  try {
+    await loadFile(ts, kind);
+    return true;
+  } finally {
+    inflightSlots.delete(key);
+  }
+}
+
+export function tsMinus(ts, minutes) {
   const y = +ts.slice(0, 4), mo = +ts.slice(4, 6) - 1, d = +ts.slice(6, 8);
   const h = +ts.slice(8, 10), mi = +ts.slice(10, 12), s = +ts.slice(12, 14);
   const t = new Date(Date.UTC(y, mo, d, h, mi, s) - minutes * 60000);
@@ -39,20 +86,21 @@ async function latestTs() {
   return m[1];
 }
 
+const is404 = (e) => /404/.test(String(e?.message || e));
+
 export async function startFeed() {
-  let ts;
+  const totalSlots = Math.max(1, Math.floor(config.windowHours * 4));
+  let tsEng;
   try {
-    ts = await latestTs();
-    // GDELT sometimes lists slots that are not published yet (404).
-    // Walk back through earlier 15-minute slots until one loads.
+    tsEng = await latestTs();
     let loaded = false;
     for (let i = 0; i < 16 && !loaded; i++) {
       try {
-        await loadFile(ts);
+        await loadSlot(tsEng, 'eng');
         loaded = true;
       } catch (e) {
-        if (!String(e.message).includes('404')) throw e;
-        ts = tsMinus(ts, 15);
+        if (!is404(e)) throw e;
+        tsEng = tsMinus(tsEng, 15);
       }
     }
     if (!loaded) throw new Error('no recent GKG file available');
@@ -62,43 +110,80 @@ export async function startFeed() {
     return;
   }
 
-  // backfill older slots in the background
-  const slots = Math.max(0, Math.floor(config.windowHours * 4) - 1);
-  store.backfill = { done: 0, total: slots, active: slots > 0 };
-  bus.emit('status');
-  (async () => {
-    for (let i = 1; i <= slots; i++) {
-      const t = tsMinus(ts, i * 15);
+  // Find the newest translingual slot (GDELT publishes it with a delay).
+  let transOffset = -1;
+  if (config.includeTranslated) {
+    for (let i = 0; i < 12; i++) {
+      const t = tsMinus(tsEng, i * 15);
       try {
-        await loadFile(t);
+        if (await loadSlot(t, 'trans')) { transOffset = i; break; }
       } catch (e) {
-        // missing/unpublished slots are normal; skip quietly
+        if (!is404(e)) warn(`translingual slot ${t} failed: ${e.message}`);
       }
-      store.backfill.done = i;
-      bus.emit('status');
-      await sleep(1200);
     }
+  }
+
+  // Backfill older slots in parallel: English + translingual.
+  const engSlots = totalSlots - 1;
+  const transSlots = transOffset >= 0 ? Math.max(0, totalSlots - 1 - transOffset) : 0;
+  store.backfill = { done: 0, total: engSlots + transSlots, active: engSlots + transSlots > 0 };
+  bus.emit('status');
+
+  const advance = () => {
+    store.backfill.done++;
+    bus.emit('status');
+  };
+
+  const backfillEnglish = (async () => {
+    for (let i = 1; i <= engSlots; i++) {
+      try { await loadSlot(tsMinus(tsEng, i * 15), 'eng'); }
+      catch (e) { if (!is404(e)) warn(`backfill eng ${i}: ${e.message}`); }
+      advance();
+      await sleep(900);
+    }
+  })();
+
+  const backfillTranslated = (async () => {
+    for (let i = transOffset + 1; transOffset >= 0 && i <= transSlots + transOffset; i++) {
+      try { await loadSlot(tsMinus(tsEng, i * 15), 'trans'); }
+      catch (e) { if (!is404(e)) warn(`backfill trans ${i}: ${e.message}`); }
+      advance();
+      await sleep(900);
+    }
+  })();
+
+  Promise.all([backfillEnglish, backfillTranslated]).then(() => {
     store.backfill.active = false;
     bus.emit('status');
     log('backfill complete');
-  })();
+  });
 
-  // watch for new files (and fill recently-missed slots)
+  // Watch for new files (and fill recently-missed slots).
+  let polling = false;
   setInterval(async () => {
+    if (polling) return;
+    polling = true;
     try {
-      let t = await latestTs();
-      for (let i = 0; i < 8; i++) {
-        if (store.loadedSlots.has(t)) break; // reached already-loaded territory
-        try {
-          await loadFile(t);
-          bus.emit('status');
-        } catch (e) {
-          if (!String(e.message).includes('404')) throw e;
-        }
+      const latest = await latestTs();
+      let t = latest;
+      for (let i = 0; i < 16; i++) {
+        if (store.loadedSlots.has(`${t}:eng`)) break;
+        try { await loadSlot(t, 'eng'); }
+        catch (e) { if (!is404(e)) warn(`feed poll eng: ${e.message}`); }
         t = tsMinus(t, 15);
+      }
+      if (config.includeTranslated) {
+        for (let i = 0; i < 8; i++) {
+          const tt = tsMinus(latest, i * 15);
+          if (store.loadedSlots.has(`${tt}:trans`)) break;
+          try { await loadSlot(tt, 'trans'); }
+          catch (e) { if (!is404(e)) warn(`feed poll trans: ${e.message}`); }
+        }
       }
     } catch (e) {
       warn(`feed poll failed: ${e.message}`);
+    } finally {
+      polling = false;
     }
   }, 60000).unref();
 }

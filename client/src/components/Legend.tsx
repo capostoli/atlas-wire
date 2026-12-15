@@ -11,56 +11,68 @@ interface Props {
 }
 
 export default function Legend({ status, showQuakes, showEvents, onToggleQuakes, onToggleEvents }: Props) {
-  const gradient = `linear-gradient(90deg, ${HEAT_STOPS.map(([p, c]) => `${c} ${p * 100}%`).join(', ')})`;
+  const gradient = `linear-gradient(90deg, ${HEAT_STOPS.map(([p, c]) => `${c} ${Math.round(p * 100)}%`).join(', ')})`;
+  const backfillPct = status?.backfill.total
+    ? Math.round((status.backfill.done / status.backfill.total) * 100)
+    : 0;
+
   return (
     <div className="legend-cluster">
       <div className="legend-card">
-        <div className="legend-row">
-          <span className="legend-label">News density</span>
-          <span className="legend-gradient" style={{ background: gradient }} aria-hidden />
-          <span className="legend-ends">
-            <span>quiet</span>
-            <span>heavy</span>
-          </span>
+        <div className="legend-head">
+          <span className="legend-title">Story density</span>
+          <span className="legend-count">{status?.ready ? `${formatCount(status.articles)} stories` : 'syncing'}</span>
+        </div>
+        <div className="legend-gradient" style={{ background: gradient }} aria-hidden="true" />
+        <div className="legend-ends" aria-hidden="true">
+          <span>quiet</span>
+          <span>most covered</span>
         </div>
         <div className="legend-toggles">
           <button
+            type="button"
             className={`layer-toggle${showQuakes ? ' on' : ''}`}
             onClick={onToggleQuakes}
             aria-pressed={showQuakes}
+            title="Show M2.5+ earthquakes from the last 24 hours (USGS)"
           >
-            <span className="dot dot-quake" aria-hidden /> Earthquakes
-            {status?.sources.usgs && <span className="toggle-src">USGS</span>}
+            <span className="dot dot-quake" aria-hidden />
+            Earthquakes
+            <span className="toggle-src">USGS</span>
           </button>
           <button
+            type="button"
             className={`layer-toggle${showEvents ? ' on' : ''}`}
             onClick={onToggleEvents}
             aria-pressed={showEvents}
+            title="Show open wildfires, storms, volcanoes and floods (NASA EONET)"
           >
-            <span className="dot dot-event" aria-hidden /> Natural events
-            {status?.sources.eonet && <span className="toggle-src">NASA</span>}
+            <span className="dot dot-event" aria-hidden />
+            Natural events
+            <span className="toggle-src">NASA</span>
           </button>
         </div>
       </div>
+
       <div className="status-line mono">
         {status?.ready ? (
           <>
-            <span>{formatCount(status.articles)} stories</span>
-            <span className="sep">/</span>
+            <span>{status.countries} countries</span>
+            <span className="meta-sep" aria-hidden>·</span>
             <span>{status.windowHours}h window</span>
-            <span className="sep">/</span>
-            <span>file {fileTsToClock(status.lastFileTs)}</span>
+            <span className="meta-sep" aria-hidden>·</span>
+            <span>feed {fileTsToClock(status.lastFileTs)}</span>
             {status.backfill.active && (
-              <>
-                <span className="sep">/</span>
-                <span className="backfill">
-                  loading history {status.backfill.done}/{status.backfill.total}
+              <span className="backfill" title={`Loading older news slots (${status.backfill.done}/${status.backfill.total})`}>
+                <span className="backfill-label">loading history {status.backfill.done}/{status.backfill.total}</span>
+                <span className="backfill-track" aria-hidden>
+                  <span className="backfill-fill" style={{ width: `${backfillPct}%` }} />
                 </span>
-              </>
+              </span>
             )}
           </>
         ) : (
-          <span className="backfill">connecting to the live wire…</span>
+          <span className="backfill-label">connecting to the live wire…</span>
         )}
       </div>
     </div>
