@@ -53,6 +53,11 @@ const locationWeight = (l) => (l.t === 2 || l.t === 3 ? l.n : l.t === 4 || l.t =
 const respCache = new Map();
 bus.on('feed', () => respCache.clear());
 
+/** Drop cached responses (e.g. after headlines resolved, before a static export). */
+export function clearRegionCache() {
+  respCache.clear();
+}
+
 function cached(key, fn) {
   const hit = respCache.get(key);
   if (hit) return hit;

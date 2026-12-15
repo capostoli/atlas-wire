@@ -88,7 +88,12 @@ async function latestTs() {
 
 const is404 = (e) => /404/.test(String(e?.message || e));
 
-export async function startFeed() {
+/**
+ * Start ingestion. Resolves once the rolling-window backfill has finished.
+ * Options (used by the static exporter): watch=false skips the live poller,
+ * retry=false throws instead of retrying the initial load, slotDelayMs paces backfill.
+ */
+export async function startFeed({ watch = true, retry = true, slotDelayMs = 900 } = {}) {
   const totalSlots = Math.max(1, Math.floor(config.windowHours * 4));
   let tsEng;
   try {
@@ -105,8 +110,9 @@ export async function startFeed() {
     }
     if (!loaded) throw new Error('no recent GKG file available');
   } catch (e) {
+    if (!retry) throw e;
     warn(`initial GDELT load failed: ${e.message} — retrying in 30s`);
-    setTimeout(startFeed, 30000);
+    setTimeout(() => startFeed({ watch, retry, slotDelayMs }), 30000);
     return;
   }
 
@@ -139,7 +145,7 @@ export async function startFeed() {
       try { await loadSlot(tsMinus(tsEng, i * 15), 'eng'); }
       catch (e) { if (!is404(e)) warn(`backfill eng ${i}: ${e.message}`); }
       advance();
-      await sleep(900);
+      await sleep(slotDelayMs);
     }
   })();
 
@@ -148,15 +154,16 @@ export async function startFeed() {
       try { await loadSlot(tsMinus(tsEng, i * 15), 'trans'); }
       catch (e) { if (!is404(e)) warn(`backfill trans ${i}: ${e.message}`); }
       advance();
-      await sleep(900);
+      await sleep(slotDelayMs);
     }
   })();
 
-  Promise.all([backfillEnglish, backfillTranslated]).then(() => {
+  const backfillDone = Promise.all([backfillEnglish, backfillTranslated]).then(() => {
     store.backfill.active = false;
     bus.emit('status');
     log('backfill complete');
   });
+  if (!watch) return backfillDone;
 
   // Watch for new files (and fill recently-missed slots).
   let polling = false;
@@ -186,4 +193,11 @@ export async function startFeed() {
       polling = false;
     }
   }, 60000).unref();
+  return backfillDone;
+}
+
+/** Stop the parse worker so a one-shot process (the static exporter) can exit. */
+export async function stopFeed() {
+  if (worker) await worker.terminate();
+  worker = null;
 }

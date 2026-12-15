@@ -8,6 +8,26 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Static mode (GitHub Pages): the API is a pre-exported snapshot of JSON files
+ * under `${BASE_URL}data/`, refreshed by a scheduled workflow. Live mode talks
+ * to the Node server under /api.
+ */
+export const STATIC = import.meta.env.VITE_STATIC === '1';
+/** App root without trailing slash: '' locally, '/atlas-wire' on Pages. */
+export const ROOT = import.meta.env.BASE_URL.replace(/\/$/, '');
+const DATA = `${ROOT}/data`;
+
+/** Must match fileId() in server/src/export.js. */
+export const fileId = (id: string) => String(id).replace(/[^A-Za-z0-9_-]/g, '_');
+
+export const endpoints = {
+  countries: () => (STATIC ? `${DATA}/countries.json` : '/api/countries'),
+  status: () => (STATIC ? `${DATA}/status.json` : '/api/status'),
+  quakes: () => (STATIC ? `${DATA}/quakes.json` : '/api/quakes'),
+  events: () => (STATIC ? `${DATA}/events.json` : '/api/events'),
+};
+
 export async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(url, { signal, headers: { Accept: 'application/json' } });
   if (!res.ok) throw new ApiError(res.status, url);
@@ -15,6 +35,13 @@ export async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T
 }
 
 export function regionUrl(view: View, n = 10): string {
+  if (STATIC) {
+    switch (view.level) {
+      case 'global': return `${DATA}/regions/world.json`;
+      case 'country': return `${DATA}/regions/country/${fileId(view.id)}.json`;
+      case 'admin1': return `${DATA}/regions/admin1/${fileId(view.country)}/${fileId(view.id)}.json`;
+    }
+  }
   switch (view.level) {
     case 'global':
       return `/api/regions/world?n=${n}`;
@@ -47,6 +74,13 @@ export function fetchBoundaries(url: string): Promise<FeatureCollection | null> 
 }
 
 export function boundariesUrlFor(view: View): string {
+  if (STATIC) {
+    switch (view.level) {
+      case 'global': return `${DATA}/boundaries/countries.json`;
+      case 'country': return `${DATA}/boundaries/admin1/${fileId(view.id)}.json`;
+      case 'admin1': return `${DATA}/boundaries/admin1/${fileId(view.country)}.json`;
+    }
+  }
   switch (view.level) {
     case 'global':
       return '/api/boundaries/countries';

@@ -9,6 +9,9 @@ with city-level activity on top.
 
 ![Atlas Wire v0.2](https://img.shields.io/badge/iteration-v0.2%20%C2%B7%20country--first-F5B841) ![CI](https://github.com/capostoli/atlas-wire/actions/workflows/ci.yml/badge.svg)
 
+**Live demo (GitHub Pages):** https://capostoli.github.io/atlas-wire/ — a static
+snapshot re-exported from GDELT every 30 minutes (see [Static deployment](#static-deployment-github-pages)).
+
 ## Quick start
 
 Requires Node.js 20+ (tested on Node 25).
@@ -216,6 +219,25 @@ client/src/
   components/       Topbar, Dossier, Legend, CountrySearch, Sparkline
 .github/workflows/  CI (typecheck + test + build)
 ```
+
+## Static deployment (GitHub Pages)
+
+Pages can only serve files, so [`.github/workflows/pages.yml`](.github/workflows/pages.yml)
+acts as the backend. Every 30 minutes (and on every push to `main`) it:
+
+1. builds the client with `VITE_STATIC=1` and `VITE_BASE=/atlas-wire/`, so the app
+   reads `data/*.json` instead of `/api` and polls `data/status.json` instead of SSE;
+2. runs `node server/src/export.js client/dist/data`, which ingests the full 6-hour
+   GDELT window, resolves headlines, and writes the world, every country (≈216) and
+   every province (≈1,800) response with the same ranking code as the live server;
+3. copies `index.html` to `404.html` so deep links like `/atlas-wire/country/USA` work;
+4. deploys with `actions/deploy-pages`. Boundaries and the headline cache persist
+   between runs via `actions/cache`.
+
+An export takes ~5 minutes and produces ~2,300 files (~57 MB, served gzipped).
+The badge in the top bar shows when the snapshot was exported. GitHub pauses
+scheduled workflows after 60 days without repository activity; re-enable it from
+the Actions tab or run it manually (`workflow_dispatch`).
 
 ## Iteration log
 

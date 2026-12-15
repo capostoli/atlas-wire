@@ -127,6 +127,9 @@ export type MapMetric = 'volume' | 'surge';
 
 export interface Status {
   ready: boolean;
+  /** Static (GitHub Pages) snapshot: when it was exported. */
+  snapshot?: boolean;
+  exportedAt?: number;
   articles: number;
   countries: number;
   lastFileTs: string | null;

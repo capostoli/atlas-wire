@@ -6,7 +6,7 @@ import Dossier from './components/Dossier';
 import Legend from './components/Legend';
 import CountrySearch from './components/CountrySearch';
 import {
-  ApiError, boundariesUrlFor, fetchBoundaries, fetchJson, formatCount, regionUrl,
+  ApiError, boundariesUrlFor, endpoints, fetchBoundaries, fetchJson, formatCount, regionUrl, ROOT, STATIC,
 } from './api';
 import type {
   BBox, ChildRegion, CityPoint, CountriesIndex, CountryIndexItem, FeatureCollection,
@@ -28,12 +28,13 @@ function viewKeyOf(view: View): string {
 }
 
 function pathForView(view: View): string {
-  if (view.level === 'global') return '/';
-  if (view.level === 'country') return `/country/${view.id}`;
-  return `/country/${view.country}/region/${encodeURIComponent(view.id)}`;
+  if (view.level === 'global') return `${ROOT}/`;
+  if (view.level === 'country') return `${ROOT}/country/${view.id}`;
+  return `${ROOT}/country/${view.country}/region/${encodeURIComponent(view.id)}`;
 }
 
-function parseViewFromPath(pathname: string): View {
+function parseViewFromPath(rawPath: string): View {
+  const pathname = ROOT && rawPath.startsWith(ROOT) ? rawPath.slice(ROOT.length) : rawPath;
   const segs = pathname.split('/').filter(Boolean).map((s) => {
     try { return decodeURIComponent(s); } catch { return s; }
   });
@@ -217,7 +218,7 @@ export default function App() {
   useEffect(() => {
     let cancel = false;
     const load = () => {
-      fetchJson<CountriesIndex>('/api/countries')
+      fetchJson<CountriesIndex>(endpoints.countries())
         .then((d) => { if (!cancel) setCountriesIndex(d.countries); })
         .catch(() => {});
     };
@@ -262,8 +263,23 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status?.generation, viewKey]);
 
+  /* ---- static snapshot: poll status.json; a new export bumps `generation` ---- */
+  useEffect(() => {
+    if (!STATIC) return;
+    let cancel = false;
+    const load = () => {
+      fetchJson<Status>(`${endpoints.status()}?t=${Date.now()}`)
+        .then((s) => { if (!cancel) { setStatus(s); setConnError(false); } })
+        .catch(() => { if (!cancel) setConnError(true); });
+    };
+    load();
+    const t = window.setInterval(load, 5 * 60000);
+    return () => { cancel = true; window.clearInterval(t); };
+  }, []);
+
   /* ---- live event stream (status + batched headline patches) ---- */
   useEffect(() => {
+    if (STATIC) return undefined;
     const es = new EventSource('/api/stream');
     let pendingTitles: Record<string, string> = {};
     let titleTimer: number | null = null;
@@ -289,10 +305,10 @@ export default function App() {
       if (titleTimer == null) titleTimer = window.setTimeout(flushTitles, 250);
     });
     es.addEventListener('quakes', () => {
-      if (showQuakesRef.current) fetchJson<any>('/api/quakes').then(setQuakes).catch(() => {});
+      if (showQuakesRef.current) fetchJson<any>(endpoints.quakes()).then(setQuakes).catch(() => {});
     });
     es.addEventListener('events', () => {
-      if (showEventsRef.current) fetchJson<NaturalEvent[]>('/api/events').then(setEvents).catch(() => {});
+      if (showEventsRef.current) fetchJson<NaturalEvent[]>(endpoints.events()).then(setEvents).catch(() => {});
     });
     es.onerror = () => setConnError(true);
     es.onopen = () => setConnError(false);
@@ -464,21 +480,21 @@ export default function App() {
   const toggleQuakes = () => {
     setShowQuakes((v) => {
       const nv = !v;
-      if (nv && !quakes) fetchJson<any>('/api/quakes').then(setQuakes).catch(() => {});
+      if (nv && !quakes) fetchJson<any>(endpoints.quakes()).then(setQuakes).catch(() => {});
       return nv;
     });
   };
   const toggleEvents = () => {
     setShowEvents((v) => {
       const nv = !v;
-      if (nv && !events.length) fetchJson<NaturalEvent[]>('/api/events').then(setEvents).catch(() => {});
+      if (nv && !events.length) fetchJson<NaturalEvent[]>(endpoints.events()).then(setEvents).catch(() => {});
       return nv;
     });
   };
 
-  const connection: 'live' | 'connecting' | 'offline' = connError
+  const connection: 'live' | 'connecting' | 'offline' | 'snapshot' = connError
     ? 'offline'
-    : status?.ready ? 'live' : 'connecting';
+    : !status?.ready ? 'connecting' : STATIC ? 'snapshot' : 'live';
 
   const backfillPct = status?.backfill.total
     ? Math.round((status.backfill.done / status.backfill.total) * 100)
@@ -509,6 +525,7 @@ export default function App() {
         onHome={goHome}
         onSearch={() => setSearchOpen(true)}
         connection={connection}
+        snapshotAt={status?.exportedAt ?? null}
       />
 
       <Dossier

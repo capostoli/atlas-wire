@@ -1,0 +1,80 @@
+name: Deploy to GitHub Pages
+
+# GitHub Pages only serves static files, so this workflow *is* the backend:
+# it ingests the GDELT rolling window, ranks every country and province with the
+# same code as the live server, exports the API as JSON, and publishes it
+# together with the static client build.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '7,37 * * * *' # every 30 min (GDELT publishes every 15 min)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      # Province boundaries (geoBoundaries) and resolved headlines carry over between runs.
+      - name: Restore data cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            server/data/boundaries
+            server/data/title-cache.json
+          key: atlas-data-${{ github.run_id }}
+          restore-keys: atlas-data-
+
+      - name: Build static client
+        run: npm run build -w client
+        env:
+          VITE_STATIC: '1'
+          VITE_BASE: /${{ github.event.repository.name }}/
+
+      - name: Export live snapshot
+        run: node server/src/export.js client/dist/data
+
+      - name: SPA fallback for deep links
+        run: |
+          cp client/dist/index.html client/dist/404.html
+          touch client/dist/.nojekyll
+
+      - name: Save data cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            server/data/boundaries
+            server/data/title-cache.json
+          key: atlas-data-${{ github.run_id }}
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: client/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

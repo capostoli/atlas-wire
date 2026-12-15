@@ -13,7 +13,9 @@ interface Props {
   onUp: () => void;
   onHome: () => void;
   onSearch: () => void;
-  connection: 'live' | 'connecting' | 'offline';
+  connection: 'live' | 'connecting' | 'offline' | 'snapshot';
+  /** Export time of a static snapshot (GitHub Pages build). */
+  snapshotAt?: number | null;
 }
 
 function Clock() {
@@ -41,14 +43,24 @@ function BrandMark() {
   );
 }
 
-export default function Topbar({ crumbs, canGoUp, onUp, onHome, onSearch, connection }: Props) {
-  const pillText = connection === 'live' ? 'Live' : connection === 'connecting' ? 'Connecting' : 'Reconnecting';
+function snapshotLabel(ts: number | null | undefined) {
+  if (!ts) return 'Snapshot';
+  return `Updated ${new Date(ts).toISOString().slice(11, 16)} UTC`;
+}
+
+export default function Topbar({ crumbs, canGoUp, onUp, onHome, onSearch, connection, snapshotAt }: Props) {
+  const pillText = connection === 'live' ? 'Live'
+    : connection === 'snapshot' ? snapshotLabel(snapshotAt)
+      : connection === 'connecting' ? 'Connecting' : 'Reconnecting';
   return (
     <header className="topbar">
       <button type="button" className="brand" onClick={onHome} aria-label="Atlas Wire — go to world view">
         <BrandMark />
         <span className="brand-mark">Atlas Wire</span>
-        <span className={`live-pill ${connection}`}>
+        <span
+          className={`live-pill ${connection === 'snapshot' ? 'live snapshot' : connection}`}
+          title={connection === 'snapshot' ? 'Static snapshot, re-exported from GDELT about every 30 minutes' : undefined}
+        >
           <span className="live-dot" aria-hidden />
           {pillText}
         </span>

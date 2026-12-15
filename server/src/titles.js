@@ -197,6 +197,22 @@ export function cleanTitle(title, url) {
   return out;
 }
 
+/** Pending + in-flight headline fetches (the exporter waits for this to drain). */
+export function titleBacklog() {
+  return queue.length + inflight.size;
+}
+
+/** Persist the headline cache now (the server does this every minute). */
+export function saveTitleCache() {
+  try {
+    fs.mkdirSync(path.dirname(CACHE_FILE), { recursive: true });
+    fs.writeFileSync(CACHE_FILE, JSON.stringify(Object.fromEntries(cache)));
+    dirty = false;
+  } catch (e) {
+    warn('title cache save failed:', e.message);
+  }
+}
+
 export function hasCachedTitle(url) {
   return !!cache.get(url)?.title;
 }
